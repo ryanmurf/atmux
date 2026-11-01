@@ -7,6 +7,16 @@ the README ("Quick Resume (host restart recovery)"). A rerun is always safe:
 every `new` preserves a session that already exists, and a failed unit rolls
 back only the session it created.
 
+> You may not need a roster at all. atmux now writes an automatic
+> crash-recovery snapshot of the live Claude/Codex sessions
+> (`recovery/sessions.json` beside `config.toml`), and `atmux recovery restore`
+> or the dashboard's **Restore from snapshot** button recreates the missing
+> ones, resumed into their own conversations. The snapshot needs no setup and
+> stays current on its own. A hand-authored roster still earns its place when
+> you want sessions recreated in a fixed order, with wrapper flags, or that the
+> snapshot cannot capture; see `features/crash-recovery-snapshot.md` for how the
+> two compare.
+
 ## Install on a machine
 
 1. Copy `quick-resume.example.sh` to the machine, by default as

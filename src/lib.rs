@@ -22,6 +22,7 @@ pub mod project;
 #[cfg(feature = "pulse")]
 pub mod pulse;
 pub mod recovery;
+pub mod recovery_snapshot;
 pub mod registry;
 mod registry_integration;
 mod registry_web;

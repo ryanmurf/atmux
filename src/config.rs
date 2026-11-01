@@ -123,6 +123,13 @@ enabled = false
 # Absolute executables the roster needs; Quick Resume stays unavailable until
 # every one exists. bash and tmux are always required.
 # required_commands = ["~/.local/bin/claude", "~/.local/bin/codex"]
+# atmux also keeps an inert JSON record of the live Claude/Codex sessions so a
+# crash or reboot can be undone with `atmux recovery restore` or the dashboard's
+# "Restore from snapshot" button. The record is never executed. On by default;
+# set snapshot = false to turn it off, or snapshot_path to move the file (the
+# default is recovery/sessions.json beside this file).
+# snapshot = true
+# snapshot_path = "~/.config/atmux/recovery/sessions.json"
 
 # Restart machine: the machine page's Restart button runs this one fixed
 # command on the owning node and nothing else. Unset, Linux runs
@@ -286,7 +293,7 @@ pub struct Config {
 /// fixed roster script per machine, only after that script passes ownership,
 /// permission, and shape checks, and only through the launch bridge the node's
 /// own memory policy requires.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RecoveryConfig {
     /// Absolute path of the roster script. Defaults to `quick-resume.sh`
@@ -296,6 +303,26 @@ pub struct RecoveryConfig {
     /// unavailable until every one exists and is executable, so a half-restored
     /// machine never types launch commands into empty sessions.
     pub required_commands: Vec<PathBuf>,
+    /// Keep an inert JSON record of the live Claude/Codex sessions so a crash or
+    /// reboot can be undone by relaunching them, resumed into their own
+    /// conversations. The record is data, never executed: restore drives the
+    /// same validated launch path the dashboard uses. On by default because
+    /// writing one small file per poll is cheap.
+    pub snapshot: bool,
+    /// Where the session snapshot is written. Defaults to `recovery/sessions.json`
+    /// beside the configuration file.
+    pub snapshot_path: Option<PathBuf>,
+}
+
+impl Default for RecoveryConfig {
+    fn default() -> Self {
+        Self {
+            script: None,
+            required_commands: Vec::new(),
+            snapshot: true,
+            snapshot_path: None,
+        }
+    }
 }
 
 impl RecoveryConfig {
@@ -310,7 +337,25 @@ impl RecoveryConfig {
                 bail!("[recovery].required_commands entries must be absolute paths");
             }
         }
+        if let Some(path) = &self.snapshot_path
+            && !path.is_absolute()
+        {
+            bail!("[recovery].snapshot_path must be an absolute path");
+        }
         Ok(())
+    }
+
+    /// Absolute path of the session snapshot, defaulting beside the config file.
+    #[must_use]
+    pub fn snapshot_file(&self, config_source: Option<&Path>) -> Option<PathBuf> {
+        if !self.snapshot {
+            return None;
+        }
+        if let Some(path) = &self.snapshot_path {
+            return Some(path.clone());
+        }
+        let dir = config_source.and_then(Path::parent)?;
+        Some(dir.join("recovery").join("sessions.json"))
     }
 }
 
@@ -1052,6 +1097,9 @@ impl Config {
             *path = expand_tilde(path);
         }
         if let Some(path) = &mut self.recovery.script {
+            *path = expand_tilde(path);
+        }
+        if let Some(path) = &mut self.recovery.snapshot_path {
             *path = expand_tilde(path);
         }
         for path in &mut self.recovery.required_commands {

@@ -3070,6 +3070,40 @@ test("the Quick Resume dialog lists each answering machine and enables only avai
   assert.equal(recoveryRowState(null, false).label, "machine");
 });
 
+test("a machine with only a crash-recovery snapshot is listed and offers restore", () => {
+  const entry = (id, recovery, extra = {}) => ({ id, label: id[0].toUpperCase() + id.slice(1), online: true, recovery, error: null, ...extra });
+  // Max has no roster script, but it does have a snapshot.
+  const snapshotOnly = entry(
+    "max",
+    { machine: "max", available: false, phase: "unavailable", message: "Quick Resume roster script is not installed on this machine" },
+    { snapshot: { machine: "max", available: true, session_count: 3, stale_since_boot: true } },
+  );
+  const rosterOnly = entry("tron", { machine: "tron", available: true, phase: "idle", message: "" });
+  const neither = entry("clue", null, { online: false, error: "machine is offline" });
+
+  assert.deepEqual(
+    recoveryMachines([snapshotOnly, rosterOnly, neither]).map((row) => row.id),
+    ["max", "tron"],
+    "a snapshot alone is enough to list the machine",
+  );
+
+  const row = recoveryRowState(snapshotOnly, false);
+  assert.equal(row.hasRoster, true);
+  assert.equal(row.snapshotAvailable, true);
+  assert.equal(row.canStart, false, "its roster is unavailable");
+  assert.equal(row.canRestore, true, "but its snapshot can be restored");
+  assert.equal(row.restoreAction, "Restore 3 sessions");
+  assert.equal(row.snapshotStale, true);
+  assert.equal(recoveryRowState(snapshotOnly, true).canRestore, false, "a restore in flight disables it");
+
+  // Singular wording and the fresh-boot case.
+  const one = entry("mini", null, { snapshot: { machine: "mini", available: true, session_count: 1, stale_since_boot: false } });
+  const oneRow = recoveryRowState(one, false);
+  assert.equal(oneRow.hasRoster, false, "no roster document at all");
+  assert.equal(oneRow.restoreAction, "Restore 1 session");
+  assert.equal(oneRow.canRestore, true);
+});
+
 test("pane failures use a pane-scoped surface and never the tmux health alert", () => {
   const source = readFileSync(new URL("./app.js", import.meta.url), "utf8");
   assert.match(source, /addEventListener\("pane\.error"/);

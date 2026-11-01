@@ -777,12 +777,19 @@ function updatableMachines(entries) {
 const RECOVERY_POLL_ACTIVE_MS = 2000;
 const RECOVERY_POLL_IDLE_MS = 60000;
 
-/// Machines whose owning node answered the Quick Resume read with its own
-/// document. A node with no roster still answers (as unavailable, with the
-/// reason), so the dialog can say why; an offline machine has no document.
+/// Machines whose owning node answered a recovery read with its own document:
+/// a Quick Resume roster, a crash-recovery snapshot, or both. A node with no
+/// roster still answers the roster read (as unavailable, with the reason), so
+/// the dialog can say why; an offline machine has no document.
 function recoveryMachines(entries) {
-  return (Array.isArray(entries) ? entries : [])
-    .filter((entry) => entry && entry.recovery && typeof entry.recovery === "object");
+  return (Array.isArray(entries) ? entries : []).filter(
+    (entry) =>
+      entry &&
+      ((entry.recovery && typeof entry.recovery === "object") ||
+        (entry.snapshot &&
+          typeof entry.snapshot === "object" &&
+          entry.snapshot.available === true)),
+  );
 }
 
 function recoveryInFlight(entries) {
@@ -797,14 +804,26 @@ function recoveryPollDelay(entries) {
 /// enabled; the browser never chooses a script, path, or command.
 function recoveryRowState(entry, busy) {
   const recovery = entry?.recovery && typeof entry.recovery === "object" ? entry.recovery : null;
+  const snapshot = entry?.snapshot && typeof entry.snapshot === "object" ? entry.snapshot : null;
   const running = recovery?.phase === "running";
+  const online = entry?.online !== false;
+  const snapshotAvailable = snapshot?.available === true;
+  const snapshotCount = Number.isFinite(snapshot?.session_count) ? snapshot.session_count : 0;
   return {
     id: entry?.id || "",
     label: entry?.label || entry?.id || "machine",
     message: entry?.error || recovery?.message || "",
     running,
-    canStart: recovery?.available === true && !running && !busy && entry?.online !== false,
+    hasRoster: recovery !== null,
+    canStart: recovery?.available === true && !running && !busy && online,
     action: running ? "Resuming\u2026" : "Resume missing sessions",
+    snapshotAvailable,
+    snapshotCount,
+    snapshotStale: snapshot?.stale_since_boot === true,
+    canRestore: snapshotAvailable && !running && !busy && online,
+    restoreAction: snapshotCount > 0
+      ? `Restore ${snapshotCount} session${snapshotCount === 1 ? "" : "s"}`
+      : "Restore from snapshot",
   };
 }
 
@@ -8020,7 +8039,9 @@ function initialize() {
     $("recovery-machines").replaceChildren(...entries.map(createRecoveryRow));
     const status = $("recovery-status");
     status.hidden = entries.length > 0;
-    status.textContent = entries.length ? "" : "No machine currently reports a saved session roster.";
+    status.textContent = entries.length
+      ? ""
+      : "No machine currently reports a saved session roster or snapshot.";
   }
 
   function createRecoveryRow(entry) {
@@ -8033,13 +8054,27 @@ function initialize() {
     message.setAttribute("role", "status");
     const actions = document.createElement("div");
     actions.className = "recovery-machine-actions";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "primary";
-    button.textContent = view.action;
-    button.disabled = !view.canStart;
-    button.addEventListener("click", () => { void startRecovery(view.id); });
-    actions.append(button);
+    if (view.hasRoster) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "primary";
+      button.textContent = view.action;
+      button.disabled = !view.canStart;
+      button.addEventListener("click", () => { void startRecovery(view.id); });
+      actions.append(button);
+    }
+    if (view.snapshotAvailable) {
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = view.hasRoster ? "subtle" : "primary";
+      restore.textContent = view.restoreAction;
+      restore.disabled = !view.canRestore;
+      restore.title = view.snapshotStale
+        ? "Snapshot was written before the last restart."
+        : "Recreate the recorded sessions that are not already running.";
+      restore.addEventListener("click", () => { void restoreSnapshot(view.id, view.label); });
+      actions.append(restore);
+    }
     li.append(label, message, actions);
     return li;
   }
@@ -10201,6 +10236,38 @@ function initialize() {
       const existing = state.fleetRecovery.get(machineId) || { id: machineId, label: machineId, online: true };
       state.fleetRecovery.set(machineId, { ...existing, recovery: status, error: null });
       toast(`${existing.label || machineId} recovery started`);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      state.recoveryBusy.delete(machineId);
+      renderRecoveryControl();
+      scheduleRecoveryRefresh(1000);
+    }
+  }
+
+  /// Recreates one machine's snapshotted sessions. Idempotent on the owner, so a
+  /// confirmed rerun only fills in whatever is still missing.
+  async function restoreSnapshot(machineId, label) {
+    if (!machineId || state.recoveryBusy.has(machineId)) return;
+    const name = label || machineId;
+    if (!window.confirm(`Recreate ${name}'s recorded sessions that are not already running?`)) {
+      return;
+    }
+    state.recoveryBusy.add(machineId);
+    renderRecoveryControl();
+    try {
+      const report = await request(
+        `/api/v1/machines/${encodeURIComponent(machineId)}/restore-snapshot`,
+        { method: "POST", body: JSON.stringify({}) },
+      );
+      const outcomes = Array.isArray(report?.outcomes) ? report.outcomes : [];
+      const recreated = outcomes.filter(
+        (outcome) => outcome.result === "resumed" || outcome.result === "launched",
+      ).length;
+      const failed = outcomes.filter((outcome) => outcome.result === "failed").length;
+      let summary = `${name}: restored ${recreated} session${recreated === 1 ? "" : "s"}`;
+      if (failed > 0) summary += `, ${failed} failed`;
+      toast(summary);
     } catch (error) {
       toast(error.message);
     } finally {

@@ -151,6 +151,9 @@ pub struct FleetRecovery {
     pub online: bool,
     /// Absent when the machine could not be read; `error` says why.
     pub recovery: Option<RecoveryStatus>,
+    /// The crash-recovery snapshot summary, when the machine could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<crate::recovery_snapshot::RecoverySnapshotStatus>,
     pub error: Option<String>,
 }
 
@@ -1243,6 +1246,60 @@ impl ControlPlane {
             .map_err(|error| upstream(&error))
     }
 
+    /// Reads the crash-recovery snapshot summary for a machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the machine is unknown, offline, or rejects the
+    /// owner-scoped request.
+    pub async fn recovery_snapshot_status(
+        &self,
+        machine: &str,
+    ) -> Result<crate::recovery_snapshot::RecoverySnapshotStatus> {
+        if machine == self.inner.local_id {
+            self.ensure_local_owner_enabled()?;
+            return Ok(self.recovery_snapshot_status_local());
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        remote
+            .get_json(&format!(
+                "/api/v1/machines/{}/recovery-snapshot",
+                encode_segment(machine)
+            ))
+            .await
+            .map_err(|error| upstream(&error))
+    }
+
+    /// Restores the machine's snapshotted sessions, recreating the missing ones.
+    ///
+    /// Idempotent: a session already live is left untouched, so a rerun is safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when snapshots are disabled or unreadable, or when the
+    /// owning machine is unknown, offline, or rejects the request.
+    pub async fn restore_snapshot(
+        &self,
+        machine: &str,
+    ) -> Result<crate::recovery_snapshot::RestoreReport> {
+        if machine == self.inner.local_id {
+            return self.restore_snapshot_local(true).await;
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        remote
+            .post_json_response(
+                &format!(
+                    "/api/v1/machines/{}/restore-snapshot",
+                    encode_segment(machine)
+                ),
+                &serde_json::json!({}),
+            )
+            .await
+            .map_err(|error| upstream(&error))
+    }
+
     /// Reads the restart state of the owning machine.
     ///
     /// # Errors
@@ -1305,6 +1362,7 @@ impl ControlPlane {
     /// Like [`Self::fleet_updates`], one slow or broken node bounds its own
     /// entry.  A coordinator-only local node reports an error entry rather
     /// than a runner, because it owns no tmux server to restore.
+    #[allow(clippy::too_many_lines)] // One per-machine roster+snapshot read, local and remote.
     pub async fn fleet_recovery(&self) -> Vec<FleetRecovery> {
         let local_id = self.inner.local_id.clone();
         let local_label = self.inner.local_label.clone();
@@ -1334,11 +1392,13 @@ impl ControlPlane {
                         Ok(status) => (Some(status), None),
                         Err(error) => (None, Some(error.to_string())),
                     };
+                    let snapshot = local.recovery_snapshot_status(&machine.id).await.ok();
                     FleetRecovery {
                         id: machine.id,
                         label: machine.label,
                         online: true,
                         recovery,
+                        snapshot,
                         error,
                     }
                 }));
@@ -1358,6 +1418,7 @@ impl ControlPlane {
                         label: machine.label,
                         online: machine.online,
                         recovery: None,
+                        snapshot: None,
                     };
                 };
                 let path = format!(
@@ -1377,11 +1438,25 @@ impl ControlPlane {
                         Some("machine did not answer the Quick Resume read in time".to_owned()),
                     ),
                 };
+                let snapshot_path = format!(
+                    "/api/v1/machines/{}/recovery-snapshot",
+                    encode_segment(&machine.id)
+                );
+                let snapshot = tokio::time::timeout(
+                    FLEET_UPDATE_TIMEOUT,
+                    remote.get_json::<crate::recovery_snapshot::RecoverySnapshotStatus>(
+                        &snapshot_path,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok);
                 FleetRecovery {
                     id: machine.id,
                     label: machine.label,
                     online: true,
                     recovery,
+                    snapshot,
                     error,
                 }
             }));
@@ -2434,6 +2509,7 @@ impl ControlPlane {
             }
             registry.checkpoint_live(&sessions, now_ms())?;
         }
+        self.write_recovery_snapshot(&sessions);
         self.apply_refresh(sessions);
         let metrics = self
             .inner
@@ -6077,6 +6153,33 @@ fn profile_for_session<'a>(
     })
 }
 
+/// Finds the configured profile whose native store is `config_dir`. A discovered
+/// session can wear a generic profile label whose store is not the one the agent
+/// actually runs in, so recovery maps the store the live conversation was
+/// resolved from back to the profile restore must relaunch it under. That keeps
+/// the right `CLAUDE_CONFIG_DIR`/`CODEX_HOME` on the resume.
+fn profile_for_store<'a>(
+    profiles: &'a [AgentProfile],
+    agent: AgentKind,
+    config_dir: &Path,
+) -> Option<&'a AgentProfile> {
+    let harness = agent.to_string();
+    let provider = match agent {
+        AgentKind::Claude => crate::old_sessions::ResumeHarness::Claude,
+        AgentKind::Codex => crate::old_sessions::ResumeHarness::Codex,
+        AgentKind::Other => return None,
+    };
+    let target = config_dir.canonicalize().ok()?;
+    profiles.iter().find(|profile| {
+        profile.harness.eq_ignore_ascii_case(&harness)
+            && crate::old_sessions::profile_config_directory(profile, provider)
+                .ok()
+                .and_then(|store| store.canonicalize().ok())
+                .as_deref()
+                == Some(target.as_path())
+    })
+}
+
 /// Resolves the configured controls and native saved conversation needed to
 /// replace one pane without replaying its raw tmux start command.
 fn native_restart_preflight(
@@ -7107,6 +7210,391 @@ fn now_epoch_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
+}
+
+/// One snapshot entry resolved against the current configuration, ready to
+/// launch. Built only after every field was revalidated owner-side.
+struct ResolvedRestore {
+    profile: AgentProfile,
+    mode: Option<ProfileMode>,
+    directory: PathBuf,
+    candidate: Option<ResumeCandidate>,
+    memory_max_bytes: Option<u64>,
+    name: String,
+}
+
+// Crash-recovery session snapshot: write the live sessions each poll, restore
+// the missing ones through the same validated launch path.
+impl ControlPlane {
+    fn recovery_snapshot_path(&self) -> Option<PathBuf> {
+        let source = self
+            .inner
+            .config
+            .source_path
+            .clone()
+            .or_else(|| Config::path().ok());
+        self.inner.config.recovery.snapshot_file(source.as_deref())
+    }
+
+    /// Builds the inert recovery entries for the live sessions atmux can
+    /// relaunch. Each entry's conversation and store are resolved from the live
+    /// session, so the recorded profile is the one that owns the store the agent
+    /// actually runs in, not whatever label the session happens to wear.
+    fn build_recovery_entries(
+        &self,
+        sessions: &[Session],
+    ) -> Vec<crate::recovery_snapshot::SnapshotEntry> {
+        let profiles = &self.inner.config.profiles;
+        sessions
+            .iter()
+            .filter_map(|session| {
+                let session_key = session.session_key.clone()?;
+                let agent = match session.agent {
+                    AgentKind::Claude => "claude",
+                    AgentKind::Codex => "codex",
+                    AgentKind::Other => return None,
+                };
+                // Resolve the live conversation and the store it lives in from the
+                // session itself, not from its label. A discovered session can
+                // carry a generic profile whose store is not the one the agent
+                // actually runs in, so trusting the label would lose the resume
+                // target or send restore to the wrong store.
+                let native = crate::transcript::native_resume_target(session);
+                let profile = native
+                    .as_ref()
+                    .and_then(|target| {
+                        profile_for_store(profiles, session.agent, &target.config_dir)
+                    })
+                    .or_else(|| profile_for_session(profiles, session.agent, &session.profile))?;
+                let mode_id = if profile.modes.len() > 1 {
+                    maintenance_harness(session.agent)
+                        .and_then(|harness| native_restart_preflight(profiles, session, harness))
+                        .map(|(_, mode, _)| mode.id)
+                } else {
+                    None
+                };
+                Some(crate::recovery_snapshot::SnapshotEntry {
+                    session_key,
+                    name: session.name.clone(),
+                    directory: session.path.clone(),
+                    agent: agent.to_owned(),
+                    profile: profile.name.clone(),
+                    mode_id,
+                    native_session_id: native.map(|target| target.session_id),
+                    memory_max_bytes: session.memory_max_bytes,
+                    window_index: session.window_index,
+                    pane_index: session.pane_index,
+                    description: session.description.clone(),
+                    output_activity: session.output_activity,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes the crash-recovery snapshot. Best-effort: a failure here must not
+    /// break the monitor.
+    fn write_recovery_snapshot(&self, sessions: &[Session]) {
+        if self.inner.config.node.coordinator_only {
+            return;
+        }
+        let Some(path) = self.recovery_snapshot_path() else {
+            return;
+        };
+        let mut entries = self.build_recovery_entries(sessions);
+        // Never replace a good snapshot with an empty one. A poll that sees no
+        // recordable sessions carries no recovery value, and after a crash or
+        // reboot the owner's first poll finds exactly that — an empty live list
+        // while the tmux server is still gone. Writing it would erase the record
+        // of what was running before the user ever restores. So an empty poll
+        // leaves the last snapshot in place; a machine that genuinely never runs
+        // an agent simply never writes one.
+        if entries.is_empty() {
+            return;
+        }
+        // Carry the best-known resume target forward. Resolving a session's
+        // native conversation id and running mode can momentarily fail — the
+        // state of the first poll after a launch or resume, before the transcript
+        // and the model line settle. Without this, a crash landing on one of
+        // those polls would leave an entry that restore cannot resume. A freshly
+        // resolved value always wins (so a compaction fork or a model switch
+        // stays current); only a gap inherits the previous snapshot's value for
+        // the same session.
+        if let Ok(prior) = crate::recovery_snapshot::load(&path) {
+            for entry in &mut entries {
+                if entry.native_session_id.is_some() && entry.mode_id.is_some() {
+                    continue;
+                }
+                let Some(previous) = prior
+                    .sessions
+                    .iter()
+                    .find(|previous| previous.session_key == entry.session_key)
+                else {
+                    continue;
+                };
+                if entry.native_session_id.is_none() {
+                    entry.native_session_id = previous.native_session_id.clone();
+                }
+                if entry.mode_id.is_none() {
+                    entry.mode_id = previous.mode_id.clone();
+                }
+            }
+        }
+        let snapshot = crate::recovery_snapshot::SessionSnapshot {
+            version: crate::recovery_snapshot::SNAPSHOT_SCHEMA_VERSION,
+            machine: self.inner.local_id.clone(),
+            written_ms: now_ms(),
+            boot_id: self
+                .inner
+                .registry
+                .as_ref()
+                .map(|registry| registry.owner_boot_id())
+                .unwrap_or_default(),
+            sessions: entries,
+        };
+        if let Err(error) = crate::recovery_snapshot::write_atomic(&path, &snapshot) {
+            eprintln!("atmux recovery: writing the session snapshot failed: {error:#}");
+        }
+    }
+
+    fn recovery_snapshot_status_local(&self) -> crate::recovery_snapshot::RecoverySnapshotStatus {
+        use crate::recovery_snapshot::RecoverySnapshotStatus;
+        let machine = self.inner.local_id.clone();
+        let unavailable = |message: Option<String>| RecoverySnapshotStatus {
+            machine: machine.clone(),
+            available: false,
+            written_ms: None,
+            session_count: 0,
+            stale_since_boot: false,
+            message,
+        };
+        let Some(path) = self.recovery_snapshot_path() else {
+            return unavailable(Some("recovery snapshots are disabled".to_owned()));
+        };
+        match crate::recovery_snapshot::load(&path) {
+            Ok(snapshot) => {
+                let stale = self
+                    .inner
+                    .registry
+                    .as_ref()
+                    .map(|registry| registry.owner_boot_id())
+                    .is_some_and(|boot| boot != snapshot.boot_id);
+                RecoverySnapshotStatus {
+                    machine,
+                    available: true,
+                    written_ms: Some(snapshot.written_ms),
+                    session_count: snapshot.sessions.len(),
+                    stale_since_boot: stale,
+                    message: None,
+                }
+            }
+            Err(_) => unavailable(None),
+        }
+    }
+
+    /// Restores this node's own snapshot, used by the `recovery restore` CLI.
+    ///
+    /// `apply` false is a dry run that resolves and classifies without launching.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when snapshots are disabled, the file is unreadable, or
+    /// listing the live sessions fails.
+    pub async fn restore_snapshot_local(
+        &self,
+        apply: bool,
+    ) -> Result<crate::recovery_snapshot::RestoreReport> {
+        self.ensure_local_owner_enabled()?;
+        let control = self.clone();
+        tokio::task::spawn_blocking(move || control.restore_snapshot_blocking(apply))
+            .await
+            .map_err(|error| {
+                internal(&anyhow::Error::new(error).context("recovery restore task panicked"))
+            })?
+    }
+
+    fn restore_snapshot_blocking(
+        &self,
+        apply: bool,
+    ) -> Result<crate::recovery_snapshot::RestoreReport> {
+        let path = self
+            .recovery_snapshot_path()
+            .ok_or_else(|| bad_request("recovery snapshots are disabled in [recovery]"))?;
+        let snapshot = crate::recovery_snapshot::load(&path).map_err(|error| internal(&error))?;
+        let outcomes = self.with_registry_tmux(|| {
+            let live = Tmux.sessions(&HashMap::new(), &self.inner.config.status)?;
+            let plan = crate::recovery_snapshot::plan(&snapshot, &live);
+            Ok(plan
+                .iter()
+                .map(|planned| self.restore_one(planned, apply))
+                .collect::<Vec<_>>())
+        })?;
+        if apply
+            && outcomes.iter().any(|outcome| {
+                matches!(
+                    outcome.result,
+                    crate::recovery_snapshot::RestoreResult::Resumed
+                        | crate::recovery_snapshot::RestoreResult::Launched
+                )
+            })
+        {
+            self.inner.refresh_now.notify_one();
+        }
+        Ok(crate::recovery_snapshot::RestoreReport {
+            machine: self.inner.local_id.clone(),
+            applied: apply,
+            outcomes,
+        })
+    }
+
+    fn restore_one(
+        &self,
+        planned: &crate::recovery_snapshot::PlannedEntry,
+        apply: bool,
+    ) -> crate::recovery_snapshot::RestoreOutcome {
+        use crate::recovery_snapshot::{Disposition, RestoreOutcome, RestoreResult};
+        let entry = &planned.entry;
+        let outcome = |result, detail: Option<String>| RestoreOutcome {
+            name: entry.name.clone(),
+            session_key: entry.session_key.clone(),
+            result,
+            detail,
+        };
+        match planned.disposition {
+            Disposition::AlreadyLive => return outcome(RestoreResult::SkippedLive, None),
+            Disposition::NameTaken => {
+                return outcome(
+                    RestoreResult::SkippedNameTaken,
+                    Some("another live session already uses this name".to_owned()),
+                );
+            }
+            Disposition::Missing => {}
+        }
+        let resolved = match self.resolve_restore(entry) {
+            Ok(resolved) => resolved,
+            Err(reason) => return outcome(RestoreResult::Unresolvable, Some(reason)),
+        };
+        if !apply {
+            let planned_result = if resolved.candidate.is_some() {
+                RestoreResult::Resumed
+            } else {
+                RestoreResult::Launched
+            };
+            return outcome(planned_result, None);
+        }
+        match self.perform_restore(&resolved) {
+            Ok(result) => outcome(result, None),
+            Err(error) => outcome(RestoreResult::Failed, Some(format!("{error:#}"))),
+        }
+    }
+
+    fn resolve_restore(
+        &self,
+        entry: &crate::recovery_snapshot::SnapshotEntry,
+    ) -> std::result::Result<ResolvedRestore, String> {
+        let agent = match entry.agent.as_str() {
+            "claude" => AgentKind::Claude,
+            "codex" => AgentKind::Codex,
+            other => return Err(format!("unsupported agent {other}")),
+        };
+        let profile = profile_for_session(&self.inner.config.profiles, agent, &entry.profile)
+            .ok_or_else(|| format!("no configured profile matches {}", entry.profile))?
+            .clone();
+        let directory = self
+            .inner
+            .config
+            .resolve_launch_directory(&entry.directory)
+            .ok_or_else(|| {
+                format!(
+                    "directory is no longer within a project root: {}",
+                    entry.directory.display()
+                )
+            })?;
+        let candidate = match &entry.native_session_id {
+            Some(id) => {
+                let harness = match agent {
+                    AgentKind::Claude => crate::old_sessions::ResumeHarness::Claude,
+                    AgentKind::Codex => crate::old_sessions::ResumeHarness::Codex,
+                    AgentKind::Other => return Err("unsupported agent".to_owned()),
+                };
+                crate::old_sessions::ResumeCandidate::imported(harness, id).ok()
+            }
+            None => None,
+        };
+        let mode = match &entry.mode_id {
+            Some(id) => match profile.modes.iter().find(|mode| &mode.id == id) {
+                Some(mode) => Some(mode.clone()),
+                // The stored id names no configured mode: a renamed mode, or a
+                // synthetic "recorded:*" the pane reported when it ran a model
+                // with no matching configured mode. Resuming keeps the saved
+                // conversation's own model, so fall back to none there; only a
+                // fresh launch truly needs a mode named.
+                None if candidate.is_some() => None,
+                None => return Err(format!("profile no longer defines mode {id}")),
+            },
+            // The snapshot can miss the mode when the poll that recorded the
+            // session caught it before its model line had rendered — the usual
+            // state for the poll right after a launch or resume. Resuming into a
+            // saved conversation keeps that conversation's own model, so a
+            // missing mode is harmless there; only a fresh launch of a
+            // multi-mode profile genuinely needs one named.
+            None if candidate.is_some() => None,
+            None => select_launch_mode(&profile, None).map_err(|error| error.to_string())?,
+        };
+        Ok(ResolvedRestore {
+            profile,
+            mode,
+            directory,
+            candidate,
+            memory_max_bytes: entry.memory_max_bytes,
+            name: entry.name.clone(),
+        })
+    }
+
+    fn perform_restore(
+        &self,
+        resolved: &ResolvedRestore,
+    ) -> Result<crate::recovery_snapshot::RestoreResult> {
+        use crate::recovery_snapshot::RestoreResult;
+        let scope = systemd_scope::prepare_override(
+            &self.inner.config.agent_resources,
+            resolved.memory_max_bytes,
+            &resolved.name,
+        )?;
+        let result = if let Some(candidate) = &resolved.candidate {
+            let lease = persistent_resume_lease(&resolved.profile, &resolved.directory, candidate);
+            match acquire_persistent_resume_lock(&lease) {
+                Ok(_lock) => {
+                    Tmux::launch_resumed(
+                        &resolved.name,
+                        &resolved.directory,
+                        &resolved.profile,
+                        resolved.mode.as_ref(),
+                        candidate,
+                        &lease,
+                        scope,
+                    )?;
+                    RestoreResult::Resumed
+                }
+                // Another process is already resuming this conversation.
+                Err(ResumeLeaseAcquireError::Busy) => return Ok(RestoreResult::SkippedLive),
+                Err(ResumeLeaseAcquireError::Unsafe) => {
+                    return Err(anyhow::anyhow!("the resume lock directory is unsafe"));
+                }
+                Err(ResumeLeaseAcquireError::Tmux(error)) => return Err(error),
+            }
+        } else {
+            Tmux::launch(
+                &resolved.name,
+                &resolved.directory,
+                &resolved.profile,
+                resolved.mode.as_ref(),
+                scope,
+            )?;
+            RestoreResult::Launched
+        };
+        crate::project::remember_launch(&resolved.directory, &resolved.name, &resolved.profile)?;
+        Ok(result)
+    }
 }
 
 // Native resume uses the same owner registry, peer archive transport and event spool.
@@ -8383,6 +8871,211 @@ mod tests {
         machine::LOCAL_MACHINE_ID,
         status::{AgentKind, AgentStatus},
     };
+
+    #[test]
+    fn recovery_snapshot_builds_entries_and_dry_run_plans_a_launch() {
+        use crate::recovery_snapshot::{Disposition, PlannedEntry, RestoreResult};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("atmux-recovery-{}-{unique}", std::process::id()));
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let mut config = Config::default();
+        config.node.id = "tron".to_owned();
+        config.general.project_roots = vec![root.clone()];
+        config.profiles = vec![AgentProfile {
+            name: "max".to_owned(),
+            harness: "claude".to_owned(),
+            command: "claude".to_owned(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            inherit_discovered: false,
+            claude_relaunch_permissions: None,
+            modes: Vec::new(),
+        }];
+
+        let control = test_control_with_config(&[], config);
+
+        let mut session = test_session("alpha", "%1", "");
+        session.agent = AgentKind::Claude;
+        session.profile = "max".to_owned();
+        session.session_key = Some("0192f000-0000-7000-8000-000000000001".to_owned());
+        session.path = project.clone();
+
+        let entries = control.build_recovery_entries(std::slice::from_ref(&session));
+        assert_eq!(entries.len(), 1, "a resolvable claude session is recorded");
+        assert_eq!(entries[0].profile, "max");
+        assert_eq!(entries[0].agent, "claude");
+        // No real transcript exists under the test store, so there is nothing to
+        // resume into and restore would relaunch fresh.
+        assert!(entries[0].native_session_id.is_none());
+
+        let planned = PlannedEntry {
+            entry: entries[0].clone(),
+            disposition: Disposition::Missing,
+        };
+        let outcome = control.restore_one(&planned, false);
+        assert_eq!(outcome.result, RestoreResult::Launched);
+        assert_eq!(outcome.name, "alpha");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_snapshot_write_skips_empty_and_preserves_prior() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "atmux-recovery-empty-{}-{unique}",
+            std::process::id()
+        ));
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let snapshot_path = root.join("recovery").join("sessions.json");
+
+        let mut config = Config::default();
+        config.node.id = "tron".to_owned();
+        config.general.project_roots = vec![root.clone()];
+        config.recovery.snapshot = true;
+        config.recovery.snapshot_path = Some(snapshot_path.clone());
+        config.profiles = vec![AgentProfile {
+            name: "max".to_owned(),
+            harness: "claude".to_owned(),
+            command: "claude".to_owned(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            inherit_discovered: false,
+            claude_relaunch_permissions: None,
+            modes: Vec::new(),
+        }];
+
+        let control = test_control_with_config(&[], config);
+
+        let mut session = test_session("alpha", "%1", "");
+        session.agent = AgentKind::Claude;
+        session.profile = "max".to_owned();
+        session.session_key = Some("0192f000-0000-7000-8000-000000000001".to_owned());
+        session.path = project.clone();
+
+        // A poll that sees a session writes the snapshot.
+        control.write_recovery_snapshot(std::slice::from_ref(&session));
+        let saved = crate::recovery_snapshot::load(&snapshot_path).unwrap();
+        assert_eq!(saved.sessions.len(), 1, "a live session is recorded");
+
+        // The owner's first poll after a crash finds an empty live list. It must
+        // leave the saved snapshot untouched rather than erase what was running.
+        control.write_recovery_snapshot(&[]);
+        let after = crate::recovery_snapshot::load(&snapshot_path).unwrap();
+        assert_eq!(
+            after.sessions.len(),
+            1,
+            "an empty poll must not clobber the saved snapshot"
+        );
+        assert_eq!(
+            after.written_ms, saved.written_ms,
+            "an empty poll leaves the file byte-for-byte unchanged"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_snapshot_carries_a_prior_resume_target_forward() {
+        use crate::recovery_snapshot::{SNAPSHOT_SCHEMA_VERSION, SessionSnapshot, SnapshotEntry};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "atmux-recovery-carry-{}-{unique}",
+            std::process::id()
+        ));
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let snapshot_path = root.join("recovery").join("sessions.json");
+
+        let mut config = Config::default();
+        config.node.id = "tron".to_owned();
+        config.general.project_roots = vec![root.clone()];
+        config.recovery.snapshot = true;
+        config.recovery.snapshot_path = Some(snapshot_path.clone());
+        config.profiles = vec![AgentProfile {
+            name: "hd".to_owned(),
+            harness: "claude".to_owned(),
+            command: "claude".to_owned(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            inherit_discovered: false,
+            claude_relaunch_permissions: None,
+            modes: Vec::new(),
+        }];
+
+        let key = "0192f000-0000-7000-8000-000000000001";
+        // A prior poll resolved both the native conversation id and the mode.
+        crate::recovery_snapshot::write_atomic(
+            &snapshot_path,
+            &SessionSnapshot {
+                version: SNAPSHOT_SCHEMA_VERSION,
+                machine: "tron".to_owned(),
+                written_ms: 1,
+                boot_id: String::new(),
+                sessions: vec![SnapshotEntry {
+                    session_key: key.to_owned(),
+                    name: "alpha".to_owned(),
+                    directory: project.clone(),
+                    agent: "claude".to_owned(),
+                    profile: "hd".to_owned(),
+                    mode_id: Some("sonnet".to_owned()),
+                    native_session_id: Some("1b129ca9-eb27-4b79-a9b5-74b474cba87c".to_owned()),
+                    memory_max_bytes: None,
+                    window_index: 0,
+                    pane_index: 0,
+                    description: None,
+                    output_activity: 1,
+                }],
+            },
+        )
+        .unwrap();
+
+        let control = test_control_with_config(&[], config);
+
+        // This poll cannot resolve either (no real transcript store, no mode
+        // observation), so the fresh entry carries neither.
+        let mut session = test_session("alpha", "%1", "");
+        session.agent = AgentKind::Claude;
+        session.profile = "hd".to_owned();
+        session.session_key = Some(key.to_owned());
+        session.path = project.clone();
+
+        control.write_recovery_snapshot(std::slice::from_ref(&session));
+
+        let after = crate::recovery_snapshot::load(&snapshot_path).unwrap();
+        assert_eq!(after.sessions.len(), 1);
+        assert_eq!(
+            after.sessions[0].native_session_id.as_deref(),
+            Some("1b129ca9-eb27-4b79-a9b5-74b474cba87c"),
+            "a poll that cannot resolve the native id inherits the prior one"
+        );
+        assert_eq!(
+            after.sessions[0].mode_id.as_deref(),
+            Some("sonnet"),
+            "a poll that cannot resolve the mode inherits the prior one"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn summary(id: &str, status: &str) -> SessionSummary {
         SessionSummary {

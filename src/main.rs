@@ -97,6 +97,24 @@ enum Commands {
         #[command(subcommand)]
         command: PulseCommand,
     },
+    /// Recreate this machine's sessions from the crash-recovery snapshot.
+    Recovery {
+        #[command(subcommand)]
+        command: RecoveryCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecoveryCommand {
+    /// Relaunch the snapshotted sessions that are not already running.
+    ///
+    /// Without `--apply` this is a dry run that prints what it would recreate.
+    /// A rerun is safe: a session already live is left untouched.
+    Restore {
+        /// Actually recreate the missing sessions instead of only listing them.
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 #[cfg(feature = "pulse")]
@@ -220,6 +238,12 @@ async fn main() -> Result<()> {
             let (config, _) = Config::load(Some(&config_path))?;
             return run_pulse_command(&config, command).await;
         }
+        Some(Commands::Recovery {
+            command: RecoveryCommand::Restore { apply },
+        }) => {
+            let (config, _) = Config::load(Some(&config_path))?;
+            return run_recovery_restore(config, apply).await;
+        }
         None => {}
     }
 
@@ -231,6 +255,44 @@ async fn main() -> Result<()> {
 /// Runs one bounded self-update verb and prints the resulting document.
 ///
 /// With no flag this reports current state without contacting anything.
+async fn run_recovery_restore(config: Config, apply: bool) -> Result<()> {
+    use atmux::{control::ControlPlane, recovery_snapshot::RestoreResult};
+
+    let control = ControlPlane::start(config)
+        .await
+        .context("could not open this node's stores; is `atmux web` already running?")?;
+    let report = control.restore_snapshot_local(apply).await?;
+
+    if report.outcomes.is_empty() {
+        println!("No snapshotted sessions to restore.");
+        return Ok(());
+    }
+
+    if apply {
+        println!("Restored sessions on {}:", report.machine);
+    } else {
+        println!(
+            "Dry run on {} (pass --apply to recreate the missing sessions):",
+            report.machine
+        );
+    }
+    for outcome in &report.outcomes {
+        let verb = match outcome.result {
+            RestoreResult::Resumed => "resume",
+            RestoreResult::Launched => "launch fresh",
+            RestoreResult::SkippedLive => "skip (already running)",
+            RestoreResult::SkippedNameTaken => "skip (name in use)",
+            RestoreResult::Unresolvable => "skip (cannot resolve)",
+            RestoreResult::Failed => "FAILED",
+        };
+        match &outcome.detail {
+            Some(detail) => println!("  {:<24} {verb} — {detail}", outcome.name),
+            None => println!("  {:<24} {verb}", outcome.name),
+        }
+    }
+    Ok(())
+}
+
 async fn run_self_update(config: &Config, check: bool, apply: bool, rollback: bool) -> Result<()> {
     use atmux::self_update::{Action, Environment, Phase, SelfUpdater};
 

@@ -367,13 +367,18 @@ Validate with `atmux doctor` before restarting Tron's web pane (see the fleet ro
   pane fills the view, then kill it and confirm it appears as archived in **Sessions**.
 - `atmux --config ~/.config/atmux/config.toml doctor` on NEW is clean apart from known warnings.
 
-## 9. Optional: Quick Resume roster
+## 9. Crash recovery
 
-To restore this machine's sessions after a reboot from the dashboard, copy
-`deploy/quick-resume/quick-resume.example.sh` to `~/.config/atmux/quick-resume.sh` (mode 700) and
-list its sessions. See `deploy/quick-resume/README.md`. With the registry enabled, the coordinator
-can also restore sessions automatically when the node comes back (`restore_machines` on the
-coordinator).
+atmux writes an automatic snapshot of this machine's live Claude/Codex sessions to
+`~/.config/atmux/recovery/sessions.json` on every poll, so a crash or reboot can be undone with
+`atmux recovery restore` (dry-run) then `atmux recovery restore --apply`, or the dashboard's
+**Restore from snapshot** button. It needs no setup; turn it off with `[recovery].snapshot = false`.
+
+For sessions you want recreated in a fixed order or with flags the snapshot cannot capture, you can
+still add a Quick Resume roster: copy `deploy/quick-resume/quick-resume.example.sh` to
+`~/.config/atmux/quick-resume.sh` (mode 700) and list its sessions. See
+`deploy/quick-resume/README.md`. With the registry enabled, the coordinator can also restore
+sessions automatically when the node comes back (`restore_machines` on the coordinator).
 
 ## 10. Letting agents use atmux
 

@@ -907,6 +907,14 @@ fn routes(state: WebState) -> Router {
             get(quick_resume_status).post(start_quick_resume),
         )
         .route(
+            "/api/v1/machines/{id}/recovery-snapshot",
+            get(recovery_snapshot_status),
+        )
+        .route(
+            "/api/v1/machines/{id}/restore-snapshot",
+            post(restore_snapshot),
+        )
+        .route(
             "/api/v1/machines/{id}/restart",
             get(restart_status).post(start_restart),
         )
@@ -1472,6 +1480,33 @@ async fn start_quick_resume(
         .start_recovery(&id)
         .await
         .map(|status| (StatusCode::ACCEPTED, Json(status)))
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn recovery_snapshot_status(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::recovery_snapshot::RecoverySnapshotStatus>, ApiError> {
+    state
+        .control
+        .recovery_snapshot_status(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn restore_snapshot(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(_request): Json<QuickResumeRequest>,
+) -> Result<(StatusCode, Json<crate::recovery_snapshot::RestoreReport>), ApiError> {
+    ensure_origin(&headers, &state.allowed_origins)?;
+    state
+        .control
+        .restore_snapshot(&id)
+        .await
+        .map(|report| (StatusCode::ACCEPTED, Json(report)))
         .map_err(|error| ApiError::from_control(&error))
 }
 
