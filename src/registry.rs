@@ -889,7 +889,14 @@ impl Registry {
                 }
             }
             if old_observed.is_some_and(|(hash, _)| hash != session.content_hash) {
-                record.last_active_ms = at_ms;
+                // Quantize to the observation interval. An actively working agent
+                // changes its captured content every scan (a spinner, streaming
+                // output), and recording the exact millisecond would rewrite and
+                // fsync this record every 750ms. The dashboard only needs
+                // "active within the last interval", so bucketing the timestamp
+                // lets the record settle and commit at the heartbeat cadence
+                // instead of every scan.
+                record.last_active_ms = at_ms - (at_ms % OBSERVATION_INTERVAL_MS);
             }
             // Heartbeat checkpoints are bounded to the enrichment interval.
             if enrich || previous.as_ref().is_none_or(|p| p.record != *record) {
@@ -1844,45 +1851,6 @@ impl Registry {
         self.commit(&mut state, stored)?;
         drop(state);
         self.bundle_file(key)
-    }
-
-    // One eligible live checkpoint per scan bounds monitor work and feeds A3's
-    // existing streaming pull into the coordinator's durable archive store.
-    pub(crate) fn checkpoint_live(&self, sessions: &[Session], at_ms: u64) -> Result<()> {
-        let key = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions
-                .iter()
-                .filter_map(|session| session.session_key.as_ref())
-                .find(|key| {
-                    state.records.get(*key).is_some_and(|stored| {
-                        stored.record.machine == self.owner
-                            && stored.record.state == SessionState::Running
-                            && stored.native.is_some()
-                            && stored.bundle_captured_ms.is_none_or(|previous| {
-                                at_ms.saturating_sub(previous) >= OBSERVATION_INTERVAL_MS
-                            })
-                    })
-                })
-                .cloned()
-        };
-        if let Some(key) = key
-            && self.capture_bundle(&key).is_err()
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(mut stored) = state.records.get(&key).cloned() {
-                stored.bundle_captured_ms = Some(at_ms);
-                stored.record.archive_error = Some("native checkpoint unavailable".into());
-                self.commit(&mut state, stored)?;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn record_close(&self, keys: &[String], at_ms: u64) -> Result<()> {

@@ -900,6 +900,12 @@ struct Inner {
     resume_leases: Mutex<ResumeLeaseState>,
     revisions: watch::Sender<u64>,
     refresh_now: Notify,
+    /// Throttle and dedup for the crash-recovery snapshot so it is not rebuilt
+    /// and rewritten every 750ms scan. The first is the last write time; the
+    /// second a fingerprint of the last written entries, so an unchanged fleet
+    /// writes nothing.
+    recovery_snapshot_written_ms: AtomicU64,
+    recovery_snapshot_hash: AtomicU64,
     /// Owner-local, fixed-command restart recovery. Remote coordinators proxy
     /// to this runner; they never receive a script path or command line.
     recovery: RecoveryRunner,
@@ -1152,6 +1158,8 @@ impl ControlPlane {
                 resume_leases: Mutex::new(ResumeLeaseState::default()),
                 revisions,
                 refresh_now: Notify::new(),
+                recovery_snapshot_written_ms: AtomicU64::new(0),
+                recovery_snapshot_hash: AtomicU64::new(0),
                 recovery,
                 restart,
                 updater,
@@ -2507,7 +2515,11 @@ impl ControlPlane {
             if changed {
                 self.emit_registry_node_started(registry)?;
             }
-            registry.checkpoint_live(&sessions, now_ms())?;
+            // Live sessions are not re-archived mid-run: the agents' own
+            // transcripts are the durable record, and `observe_owner` captures a
+            // final bundle when a session closes. A cross-machine move captures
+            // on demand through `resume_anywhere`. This is what kept the owner
+            // from rewriting every session's full tar.gz every 30s.
         }
         self.write_recovery_snapshot(&sessions);
         self.apply_refresh(sessions);
@@ -7294,12 +7306,24 @@ impl ControlPlane {
     /// Writes the crash-recovery snapshot. Best-effort: a failure here must not
     /// break the monitor.
     fn write_recovery_snapshot(&self, sessions: &[Session]) {
+        const MIN_INTERVAL_MS: u64 = 10_000;
         if self.inner.config.node.coordinator_only {
             return;
         }
         let Some(path) = self.recovery_snapshot_path() else {
             return;
         };
+        // Throttle. The restore roster only needs to be seconds-fresh, so rebuild
+        // and rewrite it at most this often instead of on every 750ms scan. This
+        // alone removes the per-scan native-id resolution and the file churn.
+        let now = now_ms();
+        let last = self
+            .inner
+            .recovery_snapshot_written_ms
+            .load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < MIN_INTERVAL_MS {
+            return;
+        }
         let mut entries = self.build_recovery_entries(sessions);
         // Never replace a good snapshot with an empty one. A poll that sees no
         // recordable sessions carries no recovery value, and after a crash or
@@ -7339,10 +7363,31 @@ impl ControlPlane {
                 }
             }
         }
+        // Skip the write when the restore-relevant content is unchanged, so a
+        // quiet fleet writes nothing between real changes.
+        let fingerprint = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for entry in &entries {
+                entry.session_key.hash(&mut hasher);
+                entry.name.hash(&mut hasher);
+                entry.directory.hash(&mut hasher);
+                entry.profile.hash(&mut hasher);
+                entry.mode_id.hash(&mut hasher);
+                entry.native_session_id.hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if fingerprint == self.inner.recovery_snapshot_hash.load(Ordering::Relaxed) {
+            self.inner
+                .recovery_snapshot_written_ms
+                .store(now, Ordering::Relaxed);
+            return;
+        }
         let snapshot = crate::recovery_snapshot::SessionSnapshot {
             version: crate::recovery_snapshot::SNAPSHOT_SCHEMA_VERSION,
             machine: self.inner.local_id.clone(),
-            written_ms: now_ms(),
+            written_ms: now,
             boot_id: self
                 .inner
                 .registry
@@ -7353,6 +7398,13 @@ impl ControlPlane {
         };
         if let Err(error) = crate::recovery_snapshot::write_atomic(&path, &snapshot) {
             eprintln!("atmux recovery: writing the session snapshot failed: {error:#}");
+        } else {
+            self.inner
+                .recovery_snapshot_written_ms
+                .store(now, Ordering::Relaxed);
+            self.inner
+                .recovery_snapshot_hash
+                .store(fingerprint, Ordering::Relaxed);
         }
     }
 
@@ -8312,6 +8364,8 @@ pub(crate) fn test_control_with_config(machines: &[&str], config: Config) -> Con
             resume_leases: Mutex::new(ResumeLeaseState::default()),
             revisions,
             refresh_now: Notify::new(),
+            recovery_snapshot_written_ms: AtomicU64::new(0),
+            recovery_snapshot_hash: AtomicU64::new(0),
             recovery: RecoveryRunner::detached(&local_id),
             restart: HostRestartRunner::detached(&local_id),
             updater: SelfUpdater::with_environment(
@@ -8974,6 +9028,12 @@ mod tests {
 
         // The owner's first poll after a crash finds an empty live list. It must
         // leave the saved snapshot untouched rather than erase what was running.
+        // Clear the write throttle so this exercises the skip-empty guard, not
+        // the time gate.
+        control
+            .inner
+            .recovery_snapshot_written_ms
+            .store(0, Ordering::Relaxed);
         control.write_recovery_snapshot(&[]);
         let after = crate::recovery_snapshot::load(&snapshot_path).unwrap();
         assert_eq!(
