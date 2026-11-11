@@ -85,6 +85,7 @@ fn available_port() -> u16 {
 }
 fn http_machine(port: u16) -> RemoteMachine {
     RemoteMachine::from_config(&atmux::config::MachineConfig {
+        fallback_urls: Vec::new(),
         id: "fixture".into(),
         label: None,
         url: format!("http://127.0.0.1:{port}"),
@@ -360,6 +361,7 @@ async fn coordinator_federates_authenticated_owner_and_tolerates_old_404_owner()
     });
     config.machines = vec![
         atmux::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "fixture".into(),
             label: None,
             url: format!("http://127.0.0.1:{port}"),
@@ -367,6 +369,7 @@ async fn coordinator_federates_authenticated_owner_and_tolerates_old_404_owner()
             token_file: Some(token),
         },
         atmux::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "old".into(),
             label: None,
             url: format!("http://127.0.0.1:{port}/old"),

@@ -1013,6 +1013,7 @@ mod tests {
         });
         let config = Config {
             machines: vec![MachineConfig {
+                fallback_urls: Vec::new(),
                 id: "gpu-box".into(),
                 label: None,
                 url: format!("http://{address}"),

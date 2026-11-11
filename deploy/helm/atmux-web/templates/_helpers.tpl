@@ -118,6 +118,9 @@ vendor = {{ get $profile "vendor" | quote }}
 id = {{ get $machine "id" | quote }}
 label = {{ get $machine "label" | quote }}
 url = {{ printf "https://%s:%v" (get $machine "address") (get $machine "port") | quote }}
+{{- with get $machine "fallbackAddresses" }}
+fallback_urls = [{{- range $index, $address := . }}{{ if $index }}, {{ end }}{{ printf "https://%s:%v" $address (get $machine "port") | quote }}{{- end }}]
+{{- end }}
 token_file = {{ printf "/etc/atmux/federation-tokens/%s.token" (get $machine "id") | quote }}
 {{- end }}
 {{- end -}}

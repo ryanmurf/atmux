@@ -284,6 +284,7 @@ mod tests {
         let mut config = Config {
             source_path: Some(root.join("coordinator/config.toml")),
             machines: vec![MachineConfig {
+                fallback_urls: Vec::new(),
                 id: "r440".into(),
                 label: None,
                 url: format!("http://{address}"),

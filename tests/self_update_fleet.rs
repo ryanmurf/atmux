@@ -127,6 +127,7 @@ fn coordinator_config(address: SocketAddr) -> Config {
         ..config.general
     };
     config.machines = vec![MachineConfig {
+        fallback_urls: Vec::new(),
         id: "gpu-box".to_owned(),
         label: Some("GPU box".to_owned()),
         url: format!("http://{address}"),

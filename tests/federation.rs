@@ -767,6 +767,7 @@ async fn start_legacy_input_node() -> (SocketAddr, Shared) {
 
 fn machine_config(address: SocketAddr, token_file: Option<&std::path::Path>) -> MachineConfig {
     MachineConfig {
+        fallback_urls: Vec::new(),
         id: "gpu-box".to_owned(),
         label: Some("GPU box".to_owned()),
         url: format!("http://{address}"),
@@ -920,6 +921,7 @@ async fn node_errors_surface_with_their_message_and_unreachable_nodes_fail_fast(
 
     // A closed port must fail quickly rather than hang a coordinator request.
     let dead = RemoteMachine::from_config(&MachineConfig {
+        fallback_urls: Vec::new(),
         id: "dead".to_owned(),
         label: None,
         url: "http://127.0.0.1:1".to_owned(),
@@ -1008,6 +1010,7 @@ async fn repeated_failed_stream_opens_leak_no_connections_or_tasks() {
 
     // Short timeouts keep this deterministic instead of costing 20s per case.
     let hung_machine = RemoteMachine::from_config(&MachineConfig {
+        fallback_urls: Vec::new(),
         id: "hung".to_owned(),
         label: None,
         url: format!("http://{hung}"),
@@ -1959,6 +1962,7 @@ async fn one_unreachable_machine_never_breaks_local_or_healthy_machines() {
     let (address, _recorder) = start_node().await;
     let mut config = federated_config(address);
     config.machines.push(MachineConfig {
+        fallback_urls: Vec::new(),
         id: "dead".to_owned(),
         label: Some("Dead box".to_owned()),
         // Port 1 is closed, so this machine can never connect.

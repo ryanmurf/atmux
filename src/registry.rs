@@ -2981,6 +2981,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let remote = crate::remote::RemoteMachine::from_config(&crate::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "owner".to_owned(),
             label: None,
             url: format!("http://{address}"),
@@ -3421,6 +3422,7 @@ mod tests {
         fs::write(&token_path, "a3-fixture-node-token").unwrap();
         fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
         let remote = crate::remote::RemoteMachine::from_config(&crate::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "owner".to_owned(),
             label: None,
             url: format!("http://{address}"),

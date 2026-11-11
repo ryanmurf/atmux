@@ -193,6 +193,7 @@ allow_unauthenticated_loopback = true
             .unwrap(),
     );
     let remote = RemoteMachine::from_config(&MachineConfig {
+        fallback_urls: Vec::new(),
         id: "fixture".to_owned(),
         label: None,
         url: format!("http://{address}"),

@@ -486,8 +486,13 @@ pub async fn serve(
         .discovery_token
         .map(|token| discovery::start(&config, bind, control.clone(), token))
         .transpose()?;
-    let hosts: Arc<[String]> = allowed_hosts(bind, extra_hosts).into();
-    let origins: Arc<[String]> = allowed_origins(bind, binding.tls.is_some(), extra_origins).into();
+    let mut configured_hosts = config.web.allowed_hosts.clone();
+    extend_unique(&mut configured_hosts, extra_hosts);
+    let mut configured_origins = config.web.allowed_origins.clone();
+    extend_unique(&mut configured_origins, extra_origins);
+    let hosts: Arc<[String]> = allowed_hosts(bind, configured_hosts).into();
+    let origins: Arc<[String]> =
+        allowed_origins(bind, binding.tls.is_some(), configured_origins).into();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let state = WebState {
         control: control.clone(),
@@ -539,6 +544,7 @@ pub async fn serve(
         println!("atmux fed  aggregating {machine_count} remote machine(s)");
     }
     serve_with_lifecycle(
+        bind,
         binding.listeners,
         binding.tls,
         app,
@@ -551,6 +557,7 @@ pub async fn serve(
 }
 
 async fn serve_with_lifecycle(
+    bind: SocketAddr,
     listeners: Vec<(std::net::TcpListener, SocketAddr)>,
     tls: Option<axum_server::tls_rustls::RustlsConfig>,
     app: Router,
@@ -558,7 +565,7 @@ async fn serve_with_lifecycle(
     shutdown_rx: watch::Receiver<bool>,
     #[cfg(feature = "pulse")] pulse: Option<crate::pulse::service::PulseRuntime>,
 ) -> Result<()> {
-    let result = serve_listeners(listeners, tls, app, shutdown_tx, shutdown_rx).await;
+    let result = serve_listeners(bind, listeners, tls, app, shutdown_tx, shutdown_rx).await;
     #[cfg(feature = "pulse")]
     if let Some(pulse) = pulse {
         pulse.shutdown().await;
@@ -820,6 +827,7 @@ fn print_listeners(listeners: &[(std::net::TcpListener, SocketAddr)]) {
 }
 
 async fn serve_listeners(
+    bind: SocketAddr,
     listeners: Vec<(std::net::TcpListener, SocketAddr)>,
     tls: Option<axum_server::tls_rustls::RustlsConfig>,
     app: Router,
@@ -832,18 +840,38 @@ async fn serve_listeners(
     });
 
     let mut servers = JoinSet::new();
+    let mut bound = std::collections::BTreeSet::new();
     for (listener, address) in listeners {
+        bound.insert(address);
         let app = app.clone();
         let shutdown = shutdown_rx.clone();
         let listener_tls = (!address.ip().is_loopback()).then(|| tls.clone()).flatten();
         servers.spawn(async move { serve_listener(listener, listener_tls, app, shutdown).await });
     }
 
-    let first = servers
-        .join_next()
-        .await
-        .context("atmux started without any web listeners")?
-        .context("atmux web listener task failed")?;
+    // A VPN may connect after startup. Keep loopback HTTP separate while
+    // adding concrete, authenticated TLS listeners for new interface addresses.
+    let mut interfaces = tokio::time::interval(Duration::from_secs(5));
+    let first = loop {
+        tokio::select! {
+            result = servers.join_next() => break result
+                .context("atmux started without any web listeners")?
+                .context("atmux web listener task failed")?,
+            _ = interfaces.tick(), if bind.ip().is_unspecified() && tls.is_some() => {
+                for address in listener_addresses(bind).unwrap_or_default() {
+                    if bound.contains(&address) { continue; }
+                    let Ok(listener) = std::net::TcpListener::bind(address) else { continue };
+                    if listener.set_nonblocking(true).is_err() { continue; }
+                    let listener_tls = (!address.ip().is_loopback()).then(|| tls.clone()).flatten();
+                    let app = app.clone();
+                    let shutdown = shutdown_rx.clone();
+                    bound.insert(address);
+                    println!("atmux web  added interface {address} (mutual TLS)");
+                    servers.spawn(async move { serve_listener(listener, listener_tls, app, shutdown).await });
+                }
+            }
+        }
+    };
     shutdown_tx.send_replace(true);
     while let Some(result) = servers.join_next().await {
         result.context("atmux web listener task failed")??;

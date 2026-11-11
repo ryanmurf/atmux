@@ -228,6 +228,7 @@ receive = false
 # id = "gpu-box"
 # label = "GPU box"
 # url = "https://gpu-box.tail1234.ts.net:7345"
+# fallback_urls = ["https://10.5.5.3:7345"]
 # token_env = "ATMUX_GPU_BOX_TOKEN"
 "#;
 
@@ -415,6 +416,10 @@ pub struct DiscoveryConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WebConfig {
+    /// Stable authorities/origins for interfaces, such as a VPN, that may
+    /// appear after startup. The command-line allowlists are added to these.
+    pub allowed_hosts: Vec<String>,
+    pub allowed_origins: Vec<String>,
     /// Explicit development-mode escape hatch for local browsers and clients.
     ///
     /// This is false by default because API/MCP access is shell-equivalent and
@@ -467,10 +472,31 @@ pub struct MachineConfig {
     pub id: String,
     pub label: Option<String>,
     pub url: String,
+    /// Other explicitly trusted addresses for the same owner, such as its VPN.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_urls: Vec<String>,
     #[serde(default)]
     pub token_env: Option<String>,
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+}
+
+impl MachineConfig {
+    pub(crate) fn urls(&self) -> Result<Vec<NodeUrl>> {
+        if self.fallback_urls.len() > 3 {
+            bail!("machine {} permits at most three fallback URLs", self.id);
+        }
+        let mut urls = Vec::new();
+        for value in std::iter::once(&self.url).chain(&self.fallback_urls) {
+            let url = NodeUrl::parse(value)
+                .with_context(|| format!("invalid url for machine {}", self.id))?;
+            if urls.contains(&url) {
+                bail!("machine {} repeats an address", self.id);
+            }
+            urls.push(url);
+        }
+        Ok(urls)
+    }
 }
 
 impl Default for Config {
@@ -770,8 +796,7 @@ impl Config {
                     machine.id
                 );
             }
-            NodeUrl::parse(&machine.url)
-                .with_context(|| format!("invalid url for machine {}", machine.id))?;
+            machine.urls()?;
         }
         if self.discovery.enabled {
             if self.node.id == LOCAL_MACHINE_ID {
@@ -802,8 +827,17 @@ impl Config {
             let urls = self
                 .machines
                 .iter()
-                .map(|machine| NodeUrl::parse(&machine.url).map(|url| (&machine.id, url)))
-                .collect::<Result<Vec<_>>>()?;
+                .map(|machine| {
+                    machine.urls().map(|urls| {
+                        urls.into_iter()
+                            .map(|url| (&machine.id, url))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
             if let Some((id, _)) = urls
                 .iter()
                 .find(|(_, url)| !url.is_https() && !url.is_loopback())
@@ -1140,6 +1174,9 @@ impl Config {
         for machine in &mut self.machines {
             machine.id = machine.id.trim().to_owned();
             machine.url = machine.url.trim().to_owned();
+            for url in &mut machine.fallback_urls {
+                *url = url.trim().to_owned();
+            }
             if let Some(path) = &mut machine.token_file {
                 *path = expand_tilde(path);
             }
@@ -3080,6 +3117,32 @@ token_env = "ATMUX_LAN_TOKEN"
         )
         .unwrap();
         assert!(valid.validate_federation().is_ok());
+    }
+
+    #[test]
+    fn fallback_urls_receive_the_same_security_validation_as_primary() {
+        let mut config: Config = toml::from_str(
+            r#"
+[node]
+id = "home"
+[node.tls]
+cert_file = "/node.crt"
+key_file = "/node.key"
+ca_file = "/ca.crt"
+[[machines]]
+id = "midnight"
+url = "https://192.168.0.127:7345"
+fallback_urls = ["https://10.5.5.3:7345"]
+"#,
+        )
+        .unwrap();
+        config.validate_federation().unwrap();
+        config.machines[0].fallback_urls = vec!["http://10.5.5.3:7345".into()];
+        assert!(config.validate_federation().is_err());
+        config.machines[0].fallback_urls = vec![config.machines[0].url.clone()];
+        assert!(config.validate_federation().is_err());
+        config.machines[0].fallback_urls = vec!["https://name:secret@10.5.5.3:7345".into()];
+        assert!(config.validate_federation().is_err());
     }
 
     #[test]

@@ -9,7 +9,10 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
@@ -58,6 +61,9 @@ pub struct RemoteMachine {
     pub id: String,
     pub label: String,
     pub url: NodeUrl,
+    fallback_urls: Vec<NodeUrl>,
+    active_url: AtomicUsize,
+    primary_probed_ms: AtomicU64,
     token: Option<Secret>,
     /// Present only for certificate-validating HTTPS federation. Keeping the
     /// legacy manual HTTP transport confined to loopback makes existing local
@@ -74,6 +80,9 @@ impl std::fmt::Debug for RemoteMachine {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("url", &self.url)
+            .field("fallback_urls", &self.fallback_urls)
+            .field("active_url", &self.active_url)
+            .field("primary_probed_ms", &self.primary_probed_ms)
             .field("token", &self.token)
             .field("tls", &self.tls_client.is_some())
             .field("connect_timeout", &self.connect_timeout)
@@ -89,8 +98,8 @@ impl RemoteMachine {
     ///
     /// Returns an error for an invalid URL or an unreadable credential.
     pub fn from_config(machine: &MachineConfig) -> Result<Self> {
-        let url = NodeUrl::parse(&machine.url)
-            .with_context(|| format!("invalid url for machine {}", machine.id))?;
+        let mut urls = machine.urls()?.into_iter();
+        let url = urls.next().context("a machine requires a primary URL")?;
         let token = resolve_token(
             &machine.id,
             machine.token_env.as_deref(),
@@ -100,6 +109,9 @@ impl RemoteMachine {
             id: machine.id.clone(),
             label: machine.label.clone().unwrap_or_else(|| machine.id.clone()),
             url,
+            fallback_urls: urls.collect(),
+            active_url: AtomicUsize::new(0),
+            primary_probed_ms: AtomicU64::new(0),
             token,
             tls_client: None,
             connect_timeout: CONNECT_TIMEOUT,
@@ -116,7 +128,7 @@ impl RemoteMachine {
     /// unreadable or invalid.
     pub fn from_config_with_tls(machine: &MachineConfig, tls: &TlsConfig) -> Result<Self> {
         let mut remote = Self::from_config(machine)?;
-        if !remote.url.is_https() {
+        if !remote.url.is_https() || remote.fallback_urls.iter().any(|url| !url.is_https()) {
             bail!(
                 "machine {} uses plaintext HTTP; remote federation requires HTTPS",
                 remote.id
@@ -148,6 +160,9 @@ impl RemoteMachine {
             id,
             label,
             url,
+            fallback_urls: Vec::new(),
+            active_url: AtomicUsize::new(0),
+            primary_probed_ms: AtomicU64::new(0),
             token,
             tls_client: Some(crate::tls::client(tls)?),
             connect_timeout: CONNECT_TIMEOUT,
@@ -168,7 +183,8 @@ impl RemoteMachine {
 
     #[must_use]
     pub fn address(&self) -> String {
-        self.url.authority()
+        self.endpoint(self.active_url.load(Ordering::Relaxed))
+            .authority()
     }
 
     #[must_use]
@@ -307,9 +323,9 @@ impl RemoteMachine {
         // timeout, a refusal, or a rejected status can never leave a detached
         // task holding the socket open. Ownership moves into the returned
         // stream only once the stream itself exists.
-        let (mut sender, guard) = self.connect().await?;
+        let (mut sender, guard, url) = self.connect().await?;
         let request = self
-            .build(Method::GET, path)
+            .build(&url, Method::GET, path)
             .header(header::ACCEPT, "text/event-stream")
             .body(axum::body::Body::empty())
             .context("failed to build a federated stream request")?;
@@ -338,9 +354,9 @@ impl RemoteMachine {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<Bytes> {
-        let (mut sender, _guard) = self.connect().await?;
+        let (mut sender, _guard, url) = self.connect().await?;
         let mut builder = self
-            .build(method, path)
+            .build(&url, method, path)
             .header(header::ACCEPT, "application/json");
         if body.is_some() {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -372,11 +388,11 @@ impl RemoteMachine {
         Ok(collected)
     }
 
-    fn build(&self, method: Method, path: &str) -> hyper::http::request::Builder {
+    fn build(&self, url: &NodeUrl, method: Method, path: &str) -> hyper::http::request::Builder {
         let mut builder = Request::builder()
             .method(method)
-            .uri(self.url.request_target(path))
-            .header(header::HOST, self.url.authority())
+            .uri(url.request_target(path))
+            .header(header::HOST, url.authority())
             .header(header::USER_AGENT, USER_AGENT);
         if let Some(token) = &self.token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {}", token.expose()));
@@ -384,8 +400,48 @@ impl RemoteMachine {
         builder
     }
 
-    async fn connect(&self) -> Result<(SendRequest, ConnectionGuard)> {
-        let target = (self.url.host().to_owned(), self.url.port());
+    fn endpoint(&self, index: usize) -> &NodeUrl {
+        if index == 0 {
+            &self.url
+        } else {
+            &self.fallback_urls[index - 1]
+        }
+    }
+
+    async fn connect(&self) -> Result<(SendRequest, ConnectionGuard, NodeUrl)> {
+        let active = self.active_url.load(Ordering::Relaxed);
+        let now = crate::machine::now_ms();
+        let probe_primary = active != 0
+            && now.saturating_sub(self.primary_probed_ms.load(Ordering::Relaxed)) >= 60_000;
+        let first = if probe_primary { 0 } else { active };
+        let mut order = vec![first];
+        order.extend((0..=self.fallback_urls.len()).filter(|index| *index != first));
+        let mut failures = Vec::new();
+        for index in order {
+            let url = self.endpoint(index);
+            if index == 0 {
+                self.primary_probed_ms.store(now, Ordering::Relaxed);
+            }
+            match self.connect_to(url).await {
+                Ok((sender, guard)) => {
+                    self.active_url.store(index, Ordering::Relaxed);
+                    return Ok((sender, guard, url.clone()));
+                }
+                Err(error) if self.fallback_urls.is_empty() => return Err(error),
+                Err(error) => failures.push(format!("{url}: {error:#}")),
+            }
+        }
+        bail!(
+            "machine {} unavailable on all configured addresses: {}",
+            self.id,
+            failures.join("; ")
+        )
+    }
+
+    // Fail over only before sending any HTTP request. Retrying a mutation
+    // after a lost response could execute it twice on its owning machine.
+    async fn connect_to(&self, url: &NodeUrl) -> Result<(SendRequest, ConnectionGuard)> {
+        let target = (url.host().to_owned(), url.port());
         let stream =
             tokio::time::timeout(self.connect_timeout, connect_target(&target.0, target.1))
                 .await
@@ -395,19 +451,18 @@ impl RemoteMachine {
                         self.id, self.connect_timeout
                     )
                 })?
-                .with_context(|| format!("machine {} is unreachable at {}", self.id, self.url))?;
+                .with_context(|| format!("machine {} is unreachable at {}", self.id, url))?;
         stream
             .set_nodelay()
             .context("failed to configure the federated socket")?;
         if let Some(tls) = &self.tls_client {
-            let server_name =
-                ServerName::try_from(self.url.host().to_owned()).with_context(|| {
-                    format!(
-                        "machine {} has an invalid TLS server name {}",
-                        self.id,
-                        self.url.host()
-                    )
-                })?;
+            let server_name = ServerName::try_from(url.host().to_owned()).with_context(|| {
+                format!(
+                    "machine {} has an invalid TLS server name {}",
+                    self.id,
+                    url.host()
+                )
+            })?;
             let stream =
                 tokio::time::timeout(self.connect_timeout, tls.connect(server_name, stream))
                     .await
@@ -1161,9 +1216,9 @@ impl RemoteMachine {
                 yield Ok::<_,std::io::Error>(Bytes::from(buffer));
             }
         };
-        let (mut sender, _guard) = self.connect().await?;
+        let (mut sender, _guard, url) = self.connect().await?;
         let request = self
-            .build(Method::POST, "/api/v1/registry/import")
+            .build(&url, Method::POST, "/api/v1/registry/import")
             .header(header::CONTENT_TYPE, "application/gzip")
             .header(header::CONTENT_LENGTH, bytes)
             .header("x-atmux-resume-generation", generation)
@@ -1186,9 +1241,9 @@ impl RemoteMachine {
         expected_bytes: u64,
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt as _;
-        let (mut sender, _guard) = self.connect().await?;
+        let (mut sender, _guard, url) = self.connect().await?;
         let request = self
-            .build(Method::GET, path)
+            .build(&url, Method::GET, path)
             .body(axum::body::Body::empty())?;
         let response =
             tokio::time::timeout(self.request_timeout, sender.send_request(request)).await??;
@@ -1237,6 +1292,81 @@ impl RemoteMachine {
 mod tests {
     use super::*;
     use crate::machine::{MachineKind, MachineSummary};
+
+    #[tokio::test]
+    async fn fallback_uses_its_authority_recovers_primary_and_never_replays_a_rejected_mutation() {
+        use axum::{Json, Router, extract::State, http::HeaderMap, routing::get};
+        use std::sync::atomic::AtomicUsize;
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_address = primary.local_addr().unwrap();
+        drop(primary);
+        let fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fallback_address = fallback.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/vpn/value",
+                get(
+                    move |State(calls): State<Arc<AtomicUsize>>, headers: HeaderMap| async move {
+                        assert_eq!(headers["host"], fallback_address.to_string());
+                        assert_eq!(headers["authorization"], "Bearer fixture-token");
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({"via":"vpn"}))
+                    },
+                ),
+            )
+            .with_state(calls.clone());
+        let fallback_task = tokio::spawn(async move {
+            axum::serve(fallback, router).await.unwrap();
+        });
+        let mut remote = RemoteMachine::from_config(&MachineConfig {
+            id: "midnight".into(),
+            label: None,
+            url: format!("http://{primary_address}"),
+            fallback_urls: vec![format!("http://{fallback_address}/vpn")],
+            token_env: None,
+            token_file: None,
+        })
+        .unwrap();
+        remote.token = Some(Secret::new("fixture-token"));
+        let result: serde_json::Value = remote.get_json("/value").await.unwrap();
+        assert_eq!(result["via"], "vpn");
+        assert_eq!(remote.address(), fallback_address.to_string());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let primary = tokio::net::TcpListener::bind(primary_address)
+            .await
+            .unwrap();
+        let mutations = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/value",
+                get(move |headers: HeaderMap| async move {
+                    assert_eq!(headers["host"], primary_address.to_string());
+                    Json(serde_json::json!({"via":"lan"}))
+                })
+                .post(|State(mutations): State<Arc<AtomicUsize>>| async move {
+                    mutations.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::CONFLICT
+                }),
+            )
+            .with_state(mutations.clone());
+        let primary_task = tokio::spawn(async move {
+            axum::serve(primary, router).await.unwrap();
+        });
+        remote.primary_probed_ms.store(0, Ordering::Relaxed);
+        let result: serde_json::Value = remote.get_json("/value").await.unwrap();
+        assert_eq!(result["via"], "lan");
+        assert_eq!(remote.address(), primary_address.to_string());
+        let rejected = remote
+            .post_json("/value", &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(rejected_status(&rejected), Some(409));
+        assert_eq!(mutations.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        primary_task.abort();
+        fallback_task.abort();
+    }
 
     fn decode(chunks: &[&str]) -> Vec<SseEvent> {
         let mut decoder = SseDecoder::default();

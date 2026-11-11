@@ -8366,6 +8366,7 @@ pub(crate) fn test_control_with_config(machines: &[&str], config: Config) -> Con
                 .find(|m| m.id == *id)
                 .cloned()
                 .unwrap_or_else(|| crate::config::MachineConfig {
+                    fallback_urls: Vec::new(),
                     id: (*id).into(),
                     label: Some(format!("{id} label")),
                     url: format!("http://{id}.invalid:7345"),
@@ -8775,6 +8776,7 @@ mod resume_federation_tests {
         let coordinator = test_control_with_config(&["tron", "mac"], config);
         for (id, url) in [("tron", source_url), ("mac", target_url)] {
             let remote = RemoteMachine::from_config(&crate::config::MachineConfig {
+                fallback_urls: Vec::new(),
                 id: id.into(),
                 label: None,
                 url,
@@ -10475,6 +10477,7 @@ mod tests {
             "gpu-box".to_owned(),
             Arc::new(
                 RemoteMachine::from_config(&crate::config::MachineConfig {
+                    fallback_urls: Vec::new(),
                     id: "gpu-box".to_owned(),
                     label: None,
                     url: format!("http://{address}"),
@@ -10763,6 +10766,7 @@ mod tests {
     async fn discovered_machines_are_added_removed_and_expose_telemetry() {
         let control = test_control(&[]);
         let machine = RemoteMachine::from_config(&crate::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "gpu-box".to_owned(),
             label: Some("GPU box".to_owned()),
             url: "http://192.168.1.8:7345".to_owned(),

@@ -306,6 +306,7 @@ async fn configured_supervisor_answers_verifies_closes_and_archives_disposable_a
             .unwrap(),
     );
     let machine = MachineConfig {
+        fallback_urls: Vec::new(),
         id: "fixture".into(),
         label: None,
         url: format!("http://{address}"),

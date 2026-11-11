@@ -1492,6 +1492,7 @@ mod tests {
         let mut config = settings(&url, &temp.0);
 
         config.machines.push(crate::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "fixture".into(),
             label: None,
             url,

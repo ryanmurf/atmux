@@ -1261,6 +1261,7 @@ mod tests {
     #[test]
     fn pull_transport_rejects_unauthenticated_configured_peers() {
         let remote = RemoteMachine::from_config(&crate::config::MachineConfig {
+            fallback_urls: Vec::new(),
             id: "max".to_owned(),
             label: None,
             url: "http://127.0.0.1:7345".to_owned(),

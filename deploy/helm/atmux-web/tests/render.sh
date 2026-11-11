@@ -32,7 +32,7 @@ assert_unique_top_level_keys() {
 }
 
 "$helm_bin" lint "$chart"
-grep -Eq '^version: 0\.4\.9$' "$chart/Chart.yaml"
+grep -Eq '^version: 0\.4\.10$' "$chart/Chart.yaml"
 "$helm_bin" template atmux-web "$chart" --namespace murphytek >"$work/default.yaml"
 assert_unique_top_level_keys "$work/default.yaml"
 if grep -Fq 'hostAliases:' "$work/default.yaml"; then
@@ -313,4 +313,10 @@ must_fail "${enabled_values[@]}" --set-json 'server.pulse.accounts=[{"id":1,"ide
 must_fail "${enabled_values[@]}" --set-json 'server.pulse.accounts=[{"id":4,"identity":"ryanmurf@gmail.com","profiles":[{"name":"codex","vendor":"unknown"}]}]'
 must_fail "${enabled_values[@]}" --set-json 'server.pulse.accounts=[{"id":4,"identity":"ryanmurf@gmail.com","profiles":[{"name":"codex","vendor":"openai-codex"},{"name":"codex","vendor":"openai-codex"}]}]'
 
+"$helm_bin" template atmux-web "$chart" --namespace murphytek "${enabled_values[@]}" \
+  --set-json 'server.machines=[{"id":"midnight","label":"Midnight","address":"192.168.0.127","fallbackAddresses":["10.5.5.3"],"port":7345,"tokenKey":"midnight"}]' >"$work/vpn.yaml"
+grep -Fq 'fallback_urls = ["https://10.5.5.3:7345"]' "$work/vpn.yaml"
+grep -Fq 'cidr: "10.5.5.3/32"' "$work/vpn.yaml"
+must_fail "${enabled_values[@]}" --set-json 'server.machines=[{"id":"midnight","label":"Midnight","address":"192.168.0.127","fallbackAddresses":["999.5.5.3"],"port":7345,"tokenKey":"midnight"}]'
+must_fail "${enabled_values[@]}" --set-json 'server.machines=[{"id":"midnight","label":"Midnight","address":"192.168.0.127","fallbackAddresses":["192.168.0.127"],"port":7345,"tokenKey":"midnight"}]'
 echo "Helm render security tests passed"
