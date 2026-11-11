@@ -170,7 +170,7 @@ pub fn error_kind(error: &anyhow::Error) -> ErrorKind {
         .map_or(ErrorKind::Internal, ControlError::kind)
 }
 
-fn bad_request(message: impl Into<String>) -> anyhow::Error {
+pub(crate) fn bad_request(message: impl Into<String>) -> anyhow::Error {
     ControlError::new(ErrorKind::BadRequest, message).into()
 }
 
@@ -178,7 +178,7 @@ fn not_found(message: impl Into<String>) -> anyhow::Error {
     ControlError::new(ErrorKind::NotFound, message).into()
 }
 
-fn conflict(message: impl Into<String>) -> anyhow::Error {
+pub(crate) fn conflict(message: impl Into<String>) -> anyhow::Error {
     ControlError::new(ErrorKind::Conflict, message).into()
 }
 
@@ -1199,6 +1199,58 @@ impl ControlPlane {
         crate::supervisor::start(self.clone(), &self.inner.config, coordinator)?;
         self.spawn_restore_reconciler();
         Ok(())
+    }
+
+    /// Reads the thermal layout from its owning machine.
+    /// # Errors
+    /// Rejects unknown/offline machines, disabled local ownership and failed reads.
+    pub async fn thermal_layout(&self, machine: &str) -> Result<crate::thermal::ThermalDocument> {
+        if machine == self.inner.local_id {
+            self.ensure_local_owner_enabled()?;
+            let path = crate::thermal::layout_path(&self.inner.config)?;
+            return tokio::task::spawn_blocking(move || crate::thermal::load(&path)).await?;
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        remote
+            .get_json(&format!(
+                "/api/v1/machines/{}/thermal-layout",
+                encode_segment(machine)
+            ))
+            .await
+            .map_err(|error| upstream(&error))
+    }
+
+    /// Saves data-only component positions and probe labels on their owner.
+    /// # Errors
+    /// Rejects invalid layouts, stale revisions and unavailable owners.
+    pub async fn save_thermal_layout(
+        &self,
+        machine: &str,
+        request: crate::thermal::SaveThermalLayout,
+    ) -> Result<crate::thermal::ThermalDocument> {
+        request
+            .layout
+            .validate()
+            .map_err(|error| bad_request(error.to_string()))?;
+        if machine == self.inner.local_id {
+            self.ensure_local_owner_enabled()?;
+            let path = crate::thermal::layout_path(&self.inner.config)?;
+            return tokio::task::spawn_blocking(move || crate::thermal::save(&path, &request))
+                .await?;
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        remote
+            .post_json_response(
+                &format!(
+                    "/api/v1/machines/{}/thermal-layout",
+                    encode_segment(machine)
+                ),
+                &request,
+            )
+            .await
+            .map_err(|error| remote_mutation_error(&error))
     }
 
     /// Reads safe Quick Resume state from the owning machine.

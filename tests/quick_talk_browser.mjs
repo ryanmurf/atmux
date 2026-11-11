@@ -20,7 +20,7 @@ async function waitFor(predicate, timeoutMs = 5000) {
 async function quickTalkFixture() {
   const profile = await mkdtemp(join(tmpdir(), "atmux-quick-talk-browser-"));
   const streams = new Set();
-  const assets = new Map(await Promise.all(["index.html", "app.js", "app.css"].map(async (name) => [name, await readFile(new URL(`../web/${name}`, import.meta.url))])));
+  const assets = new Map(await Promise.all(["index.html", "app.js", "app.css", "thermal.js"].map(async (name) => [name, await readFile(new URL(`../web/${name}`, import.meta.url))])));
   const sessions = [{ id: "fixture~%1", machine: "fixture", pane_id: "%1", name: "fixture-agent", agent: "claude", status: "waiting", instance_id: "pane-v1-" + "a".repeat(64), path: "/fixture" }];
   const overview = { revision: 1, sessions, machines: [{ id: "fixture", kind: "local", label: "Fixture", online: true }], health: null };
   const server = createServer((request, response) => {

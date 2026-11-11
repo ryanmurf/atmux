@@ -36,6 +36,7 @@ pub mod summarizer;
 mod summary;
 pub mod supervisor;
 mod systemd_scope;
+pub mod thermal;
 pub mod tls;
 pub mod tmux;
 pub mod transcript;

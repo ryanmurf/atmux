@@ -4860,6 +4860,7 @@ function initialize() {
     selectedMachine: initialRoute.view === "machine" ? initialRoute.id : null,
     machineOpenDetails: new Set(),
     machineTip: null,
+    machineScreens: new Map(),
     paneLines: [],
     paneOutputBinding: null,
     paneRevision: 0,
@@ -8293,6 +8294,15 @@ function initialize() {
     const offline = $("machine-offline");
     offline.hidden = machine.online !== false;
     offline.textContent = machine.health || "This machine is offline.";
+    const thermal = state.machineScreens.get(machine.id) === "thermal";
+    $("machine-overview").hidden = thermal;
+    $("machine-thermal").hidden = !thermal;
+    $("machine-overview-tab").setAttribute("aria-pressed", String(!thermal));
+    $("machine-thermal-tab").setAttribute("aria-pressed", String(thermal));
+    if (thermal && thermalView) {
+      thermalView.update(machine);
+      return;
+    }
     const metrics = machine.metrics || {};
     const panels = document.createElement("div");
     panels.className = "machine-panels";
@@ -8957,6 +8967,17 @@ function initialize() {
     node.inputBadge.textContent = needsInputShortLabel(reason);
     node.inputBadge.title = needsInputLabel(reason);
     if (reason) node.button.setAttribute("aria-label", `${node.button.getAttribute("aria-label")}, ${needsInputLabel(reason)}`);
+  }
+
+  const thermalView = window.AtmuxThermal?.create($("machine-thermal"), request);
+  $("machine-thermal-tab").disabled = !thermalView;
+  for (const [id, screen] of [["machine-overview-tab", "overview"], ["machine-thermal-tab", "thermal"]]) {
+    $(id).addEventListener("click", () => {
+      if (!state.selectedMachine) return;
+      state.machineScreens.set(state.selectedMachine, screen);
+      hideMachineTip();
+      render();
+    });
   }
 
   async function request(url, options = {}) {

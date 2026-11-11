@@ -793,7 +793,7 @@ async function startServer() {
     const name = url.pathname === "/" || url.pathname === "/index.html"
       ? "index.html"
       : url.pathname.slice(1);
-    if (!new Set(["index.html", "app.js", "app.css", "atmux-logo.jpg"]).has(name)) {
+    if (!new Set(["index.html", "app.js", "app.css", "thermal.js", "atmux-logo.jpg"]).has(name)) {
       response.writeHead(404).end();
       return;
     }

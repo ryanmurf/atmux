@@ -896,12 +896,17 @@ fn routes(state: WebState) -> Router {
         .route("/", get(index))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
+        .route("/thermal.js", get(thermal_js))
         .route("/work.js", get(work_js))
         .route("/atmux-logo.jpg", get(logo))
         .route("/api/v1/health", get(health))
         .route("/api/v1/work", get(intake_work))
         .route("/api/v1/launch-repository", get(launch_repository))
         .route("/api/v1/machines", get(machines))
+        .route(
+            "/api/v1/machines/{id}/thermal-layout",
+            get(thermal_layout).post(save_thermal_layout),
+        )
         .route(
             "/api/v1/machines/{id}/quick-resume",
             get(quick_resume_status).post(start_quick_resume),
@@ -1115,6 +1120,13 @@ async fn css() -> Response {
 
 async fn js() -> Response {
     static_asset(APP_JS, "text/javascript; charset=utf-8")
+}
+
+async fn thermal_js() -> Response {
+    static_asset(
+        include_str!("../web/thermal.js"),
+        "text/javascript; charset=utf-8",
+    )
 }
 
 async fn logo() -> Response {
@@ -1517,6 +1529,33 @@ async fn restart_status(
     state
         .control
         .restart_status(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn thermal_layout(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::thermal::ThermalDocument>, ApiError> {
+    state
+        .control
+        .thermal_layout(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn save_thermal_layout(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<crate::thermal::SaveThermalLayout>,
+) -> Result<Json<crate::thermal::ThermalDocument>, ApiError> {
+    ensure_origin(&headers, &state.allowed_origins)?;
+    state
+        .control
+        .save_thermal_layout(&id, request)
         .await
         .map(Json)
         .map_err(|error| ApiError::from_control(&error))
@@ -2202,6 +2241,121 @@ async fn session_resume_anywhere(
 }
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Exercise the complete read/save/restart/owner HTTP contract together.
+    async fn thermal_layout_routes_persist_validate_and_guard_owner_mutations() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let root =
+            std::env::temp_dir().join(format!("atmux-thermal-api-{}", crate::machine::now_ms()));
+        let config = crate::config::Config {
+            source_path: Some(root.join("config.toml")),
+            ..crate::config::Config::default()
+        };
+        let control = crate::control::test_control_with_config(&["peer"], config.clone());
+        let (_, shutdown) = tokio::sync::watch::channel(false);
+        let app = super::api_router(control, vec!["http://fixture".to_owned()], shutdown.clone());
+        let path = "/api/v1/machines/local/thermal-layout";
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["revision"],
+            "new"
+        );
+        let layout = serde_json::json!({"version":1,"title":"R440","chassis":"r440","groups":[{"id":"cpu1","label":"CPU 1","x":64.0,"y":52.0,"sensors":[{"id":"hwmon:platform/coretemp.0:temp1","label":"Package"}]}]});
+        let body = serde_json::json!({"expected_revision":"new","layout":layout});
+        let post = |origin: &str, body: &serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("origin", origin)
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(post("http://evil", &body))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(!root.join("thermal-layout.json").exists());
+        assert_eq!(
+            app.clone()
+                .oneshot(post("http://fixture", &body))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(post("http://fixture", &body))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let mut invalid = body.clone();
+        invalid["layout"]["groups"][0]["x"] = serde_json::json!(101);
+        assert_eq!(
+            app.clone()
+                .oneshot(post("http://fixture", &invalid))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        for id in ["unknown", "peer"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/machines/{id}/thermal-layout"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(!response.status().is_success());
+        }
+        // A fresh control plane reads the durable layout, independent of the UI.
+        let control = crate::control::test_control_with_config(&[], config);
+        let response =
+            super::api_router(control, vec!["http://fixture".to_owned()], shutdown.clone())
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["layout"], layout);
+        assert_ne!(saved["revision"], "new");
+        let mut coordinator = crate::config::Config::default();
+        coordinator.node.coordinator_only = true;
+        coordinator.source_path = Some(root.join("config.toml"));
+        let control = crate::control::test_control_with_config(&[], coordinator);
+        let response = super::api_router(control, vec!["http://fixture".to_owned()], shutdown)
+            .oneshot(post("http://fixture", &body))
+            .await
+            .unwrap();
+        assert!(!response.status().is_success());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn registry_mutations_reject_cross_origin_and_untrusted_peer_imports() {
         use tower::ServiceExt;

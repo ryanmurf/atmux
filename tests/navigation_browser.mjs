@@ -84,7 +84,7 @@ test("mobile navigation persists preferences and session actions retain the sele
   ];
   let revision = 1;
   const snapshot = () => `event: sessions.snapshot\ndata: ${JSON.stringify({ revision, sessions, machines, health: null })}\n\n`;
-  const files = new Map(await Promise.all(["index.html", "app.js", "app.css", "work.js"].map(async (name) =>
+  const files = new Map(await Promise.all(["index.html", "app.js", "app.css", "work.js", "thermal.js"].map(async (name) =>
     [name, await readFile(new URL(`../web/${name}`, import.meta.url))])));
   const server = createServer((request, response) => {
     const path = new URL(request.url, "http://fixture").pathname;
@@ -343,7 +343,7 @@ test("session history supports filters, pagination, hostile text, resume hook an
   const profileDirectory = await mkdtemp(join(tmpdir(), "atmux-history-browser-"));
   const streams = new Set();
   const queries = [];
-  const files = new Map(await Promise.all(["index.html", "app.js", "app.css", "work.js"].map(async (name) =>
+  const files = new Map(await Promise.all(["index.html", "app.js", "app.css", "work.js", "thermal.js"].map(async (name) =>
     [name, await readFile(new URL(`../web/${name}`, import.meta.url))])));
   const archived = { session_key: "0199a5b7-5560-7abc-8def-0123456789ab", machine: "peer", name: "<img src=x onerror=window.historyXss=true>", description: "Archived task", project: { remote: "https://github.com/org/repo" }, state: "archived", last_active_ms: 1000 };
   let hold = false;

@@ -1,6 +1,7 @@
 //! Bounded, cross-platform machine telemetry for the dashboard.
 //!
-//! CPU, memory, and general temperatures come from `sysinfo`. GPU telemetry is
+//! CPU and memory come from `sysinfo`. Linux temperatures use hwmon directly
+//! so identically named probes on separate CPU sockets remain distinct. GPU telemetry is
 //! best effort and never requires elevated privileges: Linux uses NVIDIA's
 //! documented CSV query plus bounded DRM/sysfs reads for AMD and Intel, while
 //! macOS uses bounded `system_profiler`, `ioreg`, `pmset`, and
@@ -26,6 +27,7 @@ use sysinfo::{Components, System};
 
 mod disk;
 mod host;
+mod temperature;
 
 pub use disk::DiskVolume;
 pub use host::{CpuDetail, LoadAverage, MemoryDetail, MemorySegment, ProcessGroup};
@@ -36,7 +38,7 @@ const COMMAND_STDOUT_LIMIT: usize = 256 * 1024;
 const MAX_GPU_DEVICES: usize = 16;
 const MAX_GPU_DIAGNOSTICS: usize = 24;
 const MAX_GPU_UNAVAILABLE: usize = 20;
-const MAX_TEMPERATURES: usize = 64;
+const MAX_TEMPERATURES: usize = 256;
 const MAX_TEXT_BYTES: usize = 160;
 const UPTIME_SAMPLE_SECONDS: u64 = 60;
 #[cfg(any(target_os = "linux", test))]
@@ -50,8 +52,30 @@ const MIB: u64 = 1024 * 1024;
 /// One temperature sensor reported by the operating system.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TemperatureReading {
+    /// Hardware identity independent of reading, display label and hwmon index.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Suggested component grouping; custom layouts may override it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub component: String,
     pub label: String,
     pub celsius: f32,
+    /// Hardware-reported critical threshold, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_celsius: Option<f32>,
+}
+
+impl TemperatureReading {
+    fn sanitized(mut self) -> Option<Self> {
+        if !self.celsius.is_finite() {
+            return None;
+        }
+        self.id = bounded_text(&self.id, 512);
+        self.component = bounded_text(&self.component, MAX_TEXT_BYTES);
+        self.label = bounded_text(&self.label, MAX_TEXT_BYTES);
+        self.critical_celsius = finite_temperature(self.critical_celsius);
+        Some(self)
+    }
 }
 
 /// One bounded collector-level diagnostic. These messages explain why a GPU
@@ -323,11 +347,7 @@ impl Serialize for MachineMetrics {
             .temperatures
             .iter()
             .take(MAX_TEMPERATURES)
-            .filter(|reading| reading.celsius.is_finite())
-            .map(|reading| TemperatureReading {
-                label: bounded_text(&reading.label, MAX_TEXT_BYTES),
-                celsius: reading.celsius,
-            })
+            .filter_map(|reading| reading.clone().sanitized())
             .collect();
         let gpu_diagnostics = self
             .gpu_diagnostics
@@ -377,12 +397,7 @@ impl<'de> Deserialize<'de> for MachineMetrics {
                 .temperatures
                 .into_iter()
                 .take(MAX_TEMPERATURES)
-                .filter_map(|reading| {
-                    reading.celsius.is_finite().then(|| TemperatureReading {
-                        label: bounded_text(&reading.label, MAX_TEXT_BYTES),
-                        celsius: reading.celsius,
-                    })
-                })
+                .filter_map(TemperatureReading::sanitized)
                 .collect(),
             gpu_diagnostics: wire
                 .gpu_diagnostics
@@ -461,9 +476,15 @@ impl HardwareSampler {
                 celsius.is_finite().then(|| TemperatureReading {
                     label: bounded_text(component.label(), MAX_TEXT_BYTES),
                     celsius: round_one_decimal(celsius),
+                    critical_celsius: component.critical(),
+                    ..TemperatureReading::default()
                 })
             })
             .collect();
+        #[cfg(target_os = "linux")]
+        let temperatures = temperature::linux_temperatures(Path::new("/sys/class/hwmon"))
+            .filter(|readings| !readings.is_empty())
+            .unwrap_or(temperatures);
         let host = self.host.sample(&mut self.system);
         MachineMetrics {
             cpu_percent: finite_percent(self.system.global_cpu_usage()),

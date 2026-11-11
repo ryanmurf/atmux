@@ -588,6 +588,91 @@ dialog::backdrop { background: #000a; }
 .temperature-grid li[data-level="critical"] { border-color: var(--red); }
 .temperature-label { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .temperature-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+.machine-tabs { display: flex; gap: 6px; margin-top: 14px; }
+.machine-tabs button { min-height: 38px; }
+.machine-tabs button[aria-pressed="true"] { color: var(--cyan); border-color: #37636a; background: #102329; }
+.thermal-screen { min-width: 0; margin-top: 18px; }
+.thermal-screen[hidden], .thermal-editor[hidden], .thermal-probes[hidden], .thermal-unassigned[hidden], .thermal-status[hidden] { display: none; }
+.thermal-toolbar, .thermal-editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.thermal-toolbar h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+.thermal-toolbar p { margin: 5px 0 0; }
+.thermal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.thermal-actions button { min-height: 38px; }
+.thermal-status { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
+.thermal-status[data-error="true"] { border-color: var(--amber); color: #f0c48a; }
+.thermal-summary { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 16px 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.thermal-summary span:last-child { color: var(--text); }
+.thermal-content { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); align-items: start; gap: 16px; }
+.thermal-map-panel { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.thermal-map { position: relative; isolation: isolate; width: 100%; min-height: 450px; aspect-ratio: 1.1; overflow: hidden; border: 2px solid #3a4c53; border-radius: 10px; background: #101c20; }
+.thermal-chassis { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(0deg, transparent, transparent 23px, #638d8d08 24px), repeating-linear-gradient(90deg, transparent, transparent 23px, #638d8d08 24px); }
+.thermal-part { position: absolute; display: grid; place-items: center; border: 1px solid #3b5359; border-radius: 5px; color: #8aa2a8; background: #1c2c30; font-size: 10px; font-weight: 650; letter-spacing: .08em; }
+.thermal-part-front { left: 5%; top: 4%; width: 90%; height: 15%; background: repeating-linear-gradient(90deg, #1c2c30 0, #1c2c30 11%, #49616a 11.5%, #1c2c30 12%); }
+.thermal-part-fans { left: 5%; top: 23%; width: 90%; height: 10%; border-style: dashed; }
+.thermal-part-cpu1 { left: 54%; top: 41%; width: 21%; height: 22%; align-items: start; padding-top: 5px; background: repeating-linear-gradient(90deg, #34474b, #34474b 2px, #24373b 3px, #24373b 5px); }
+.thermal-part-cpu2 { left: 18%; top: 41%; width: 21%; height: 22%; align-items: start; padding-top: 5px; background: repeating-linear-gradient(90deg, #34474b, #34474b 2px, #24373b 3px, #24373b 5px); }
+.thermal-part-memory1 { left: 44%; top: 39%; width: 6%; height: 27%; writing-mode: vertical-rl; }
+.thermal-part-memory2 { left: 8%; top: 39%; width: 6%; height: 27%; writing-mode: vertical-rl; }
+.thermal-part-pcie { left: 7%; top: 72%; width: 66%; height: 16%; align-items: start; padding-top: 5px; }
+.thermal-part-power { left: 80%; top: 64%; width: 15%; height: 24%; }
+.thermal-part-rear { left: 5%; top: 93%; width: 90%; height: 5%; }
+.thermal-chassis[data-chassis="tower"] .thermal-part-front { height: 23%; width: 20%; }
+.thermal-chassis[data-chassis="tower"] .thermal-part-fans { left: 80%; top: 8%; width: 15%; height: 18%; writing-mode: vertical-rl; }
+.thermal-marker { position: absolute; z-index: 1; width: 116px; min-height: 58px; display: grid; gap: 3px; align-content: center; padding: 7px; transform: translate(-50%, -50%); border: 1px solid #68858e; border-radius: 9px; background: #101c20f5; box-shadow: 0 3px 14px #0008; text-align: center; }
+.thermal-marker::before { content: ""; position: absolute; top: -4px; left: calc(50% - 4px); width: 8px; height: 8px; border: 1px solid #8da9b0; border-radius: 50%; background: var(--cyan); }
+.thermal-marker[data-level="high"], .thermal-component[data-level="high"] { border-color: var(--amber); }
+.thermal-marker[data-level="critical"], .thermal-component[data-level="critical"] { border-color: var(--red); }
+.thermal-marker[data-level="critical"]::before { background: var(--red); }
+.thermal-marker[data-level="unavailable"] { border-style: dashed; color: var(--muted); }
+.thermal-marker.selected, .thermal-marker:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; z-index: 2; }
+.thermal-marker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.thermal-marker-value { font-size: 18px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.thermal-map.editing .thermal-marker { touch-action: none; cursor: move; }
+.thermal-map-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.thermal-components { min-width: 0; display: grid; gap: 10px; }
+.thermal-component { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.thermal-component-toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; width: 100%; padding: 14px; border: 0; border-radius: 0; text-align: left; background: transparent; }
+.thermal-component-toggle strong { min-width: 0; overflow-wrap: anywhere; }
+.thermal-average { font-variant-numeric: tabular-nums; }
+.thermal-component-hint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.thermal-probes { min-width: 0; list-style: none; margin: 0; padding: 6px 12px 12px; display: grid; gap: 4px; }
+.thermal-probes li { min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); font-size: 12px; }
+.thermal-probes li[data-level="critical"] strong { color: var(--red); }
+.thermal-probes li[data-level="high"] strong { color: var(--amber); }
+.thermal-probes strong { flex: none; font-variant-numeric: tabular-nums; }
+.thermal-probe-label { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.thermal-unassigned { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.thermal-unassigned h3 { margin: 0; font-size: 14px; }
+.thermal-unassigned .thermal-probes { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 4px 20px; padding: 0; }
+.thermal-editor { min-width: 0; display: grid; gap: 12px; margin-top: 18px; padding: 16px; border: 1px solid #37636a; border-radius: 12px; background: var(--panel); }
+.thermal-editor h3, .thermal-editor h4 { margin: 0; }
+.thermal-editor h4 { margin-top: 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.thermal-editor-general { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.thermal-field { min-width: 0; display: grid; align-content: start; gap: 5px; color: var(--muted); font-size: 12px; }
+.thermal-field input, .thermal-field select { width: 100%; min-width: 0; min-height: 38px; }
+.thermal-group-editor, .thermal-sensor-editor { min-width: 0; display: grid; gap: 10px; }
+.thermal-group-row { min-width: 0; display: grid; grid-template-columns: minmax(130px, 1fr) 64px 64px auto auto; align-items: end; gap: 8px; }
+.thermal-group-row button { min-height: 38px; }
+.thermal-sensor-row { min-width: 0; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.thermal-sensor-source { min-width: 0; display: grid; gap: 5px; font-size: 12px; overflow-wrap: anywhere; }
+.thermal-sensor-source small { color: var(--muted); font-size: 10px; }
+.thermal-screen[data-offline="true"] .thermal-map { opacity: .65; }
+@media (max-width: 1000px) {
+  .thermal-content { grid-template-columns: minmax(0, 1fr); }
+  .thermal-components { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+}
+@media (max-width: 600px) {
+  .thermal-map-panel { padding: 7px; }
+  .thermal-map { min-height: 470px; }
+  .thermal-marker { width: 100px; }
+  .thermal-marker-value { font-size: 16px; }
+  .thermal-editor { padding: 10px; }
+  .thermal-editor-general { grid-template-columns: minmax(0, 1fr); }
+  .thermal-group-row { grid-template-columns: minmax(0, 1fr) 56px 56px; }
+  .thermal-group-row button { grid-row: 2; }
+  .thermal-sensor-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .thermal-sensor-source { grid-column: 1 / -1; }
+}
 .machine-tip { position: fixed; z-index: 60; max-width: min(320px, calc(100vw - 16px)); padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: #0b1216; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); font-size: 12px; line-height: 1.4; pointer-events: none; }
 
 .topbar-action { min-height: 36px; }

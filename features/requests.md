@@ -14,6 +14,7 @@ implementation record. Status is governed by the gates in [README.md](README.md)
 | Discover other atmux machines on the same LAN | `completed/machine-federation-and-metrics.md` | Completed |
 | Present one session list grouped by machine, with a machine picker when needed | `completed/machine-federation-and-metrics.md` | Completed |
 | Select a machine and show CPU, memory, GPU, and temperatures | `completed/machine-federation-and-metrics.md` | Completed |
+| Give R440 a per-computer thermal map with probe labels, component averages and expandable individual readings | `machine-thermal-map.md` | Implemented and R440 collector live-tested; rollout and reviews pending |
 | Collect comprehensive GPU statistics from every box, including Macs | `comprehensive-gpu-telemetry.md` | Implementation active |
 | Hide the `atmux-web` service tmux session from the user session list | `completed/agent-interaction-controls.md` | Completed |
 | Keep Midnight on its Aqua tmux server so Claude can read the login Keychain | `completed/mac-and-max-runtime.md` | Completed and standing constraint |
