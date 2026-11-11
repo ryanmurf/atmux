@@ -1,7 +1,7 @@
 # Per-computer thermal maps
 
-Status: implemented in the shared worktree, focused tests and read-only R440 hardware check passed
-2026-11-09. Service rollout, native macOS verification and independent reviews remain pending.
+Status: deployed to the coordinator, R440 and Midnight 2026-11-11; Linux/macOS live checks passed.
+Independent reviews remain pending, so this record stays active.
 
 ## Request and behavior
 
@@ -71,5 +71,30 @@ read-only suggested map. Layouts and unsaved drafts are separate for every machi
   also round-tripped the actual metrics wire document without dropping probe metadata. No tmux
   socket or service was started, stopped or replaced; the temporary remote executable was removed.
 
-The feature remains active under the gates in [README.md](README.md); live services still run
-their previous versions.
+## Deployment (2026-11-11)
+
+Source: `305597a` (thermal maps), `80bf1d3` (LAN/VPN fallback), `41a2497` (global Fahrenheit default).
+Coordinator Helm revision **52** runs `localhost:32000/atmux:41a249760515` at registry digest
+`sha256:846eee31f96b628f9c70760c9f29189881061cd9b1f2c324088d0a1cbe58258f`, verified against the
+running container imageID. R440 runs the matching Linux artifact (SHA-256
+`9f2241eec4216c26134cece8c1776a2120c1d8f86ab2c37f2cfca25bf621d427`). Midnight's native ARM macOS
+build is `45f1b41e4f85c68754e4c381946b20a761452dacb105db4ef9022129ac3b4d22`.
+
+R440's initial map is saved on its owner with all 37 probes: two NIC functions, 17 probes per
+CPU socket and one PCH probe. Package/core/NIC names are assigned without overwriting a prior
+custom layout. Real desktop/mobile browser checks through the running coordinator passed:
+saved layout loaded, groups expanded, Fahrenheit was the default, switching units updated both
+Overview and the map, and Midnight showed online with 12 agents. The complete focused JS/browser
+set now passes **219 tests**. The owner APIs require their bearer (401 without it), VPN TLS rejects
+clients without a CA-signed client certificate, and anonymous public access still redirects (302).
+
+Live Helm values changed only the application image and Midnight's narrow VPN fallback entry.
+Values, manifests, screenshots and artifact records are saved under
+`/mnt/data/herodevs-agents/atmux-thermal-rollout-20261111` on Tron. Helm revision 50 is the original
+rollback; revision 51 is the working thermal/VPN deployment before the Fahrenheit update. Native
+owner binary backups are retained as `atmux.rollback-pre-thermal-20261111` and
+`atmux.rollback-pre-fahrenheit-20261111` beside each deployed executable. Midnight was restarted
+only through its Aqua LaunchAgent and retained server PID 3185, socket inode 309218798 and all
+13 tmux sessions (12 agents plus its web service). Claude profiles were verified unchanged.
+
+The feature remains active under the review gates in [README.md](README.md).

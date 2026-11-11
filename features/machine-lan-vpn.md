@@ -18,5 +18,20 @@ egress rules together. Invalid and duplicate addresses are rejected at render ti
 certificate must cover both `192.168.0.127` and `10.5.5.3`.
 
 Tests exercise endpoint failover, correct authority/path, primary recovery, non-replayed rejected
-mutations, insecure/malformed/duplicate configuration, and the rendered policy. Deployment and
-live evidence will be recorded after rollout. This record remains active until review gates pass.
+mutations, insecure/malformed/duplicate configuration, and the rendered policy: 15 remote unit
+tests, 52 web unit tests, nine fallback-related tests and the Helm render security suite passed;
+all-target/all-feature clippy is clean on Linux.
+
+Deployed 2026-11-11 in Helm revision 52 (source `41a2497`, including transport commit `80bf1d3`).
+Midnight is online through `10.5.5.3:7345` with 12 agents, while the configured primary remains
+`192.168.0.127:7345`. Its certificate covers both IPs and its configured Host/Origin allowlists
+predeclare both addresses for interfaces that appear after startup. The real VPN path and mTLS /
+bearer enforcement were verified; physical return to the home LAN was not simulated. Automated
+tests exercise recovery back to the primary address.
+
+The service was rebuilt natively on Midnight and restarted through
+`launchctl kickstart -k gui/501/dev.herodevs.atmux-web`. Its existing server PID, socket inode,
+all 13 tmux sessions and Claude profiles were verified unchanged. No tmux server/socket was
+created or replaced, and no router settings were changed. Deployment evidence and rollback
+records are in [machine-thermal-map.md](machine-thermal-map.md). This record remains active
+until independent review gates pass.
