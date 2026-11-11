@@ -12,6 +12,18 @@ const probes = [
   { id: "other", label: "Unknown probe", celsius: 0 },
 ];
 
+test("Fahrenheit is the global default and conversions retain missing and subzero values", () => {
+  assert.equal(thermal.getTemperatureUnit(), "f");
+  assert.equal(thermal.formatTemperature(0), "32°F");
+  assert.equal(thermal.formatTemperature(100), "212°F");
+  assert.equal(thermal.formatTemperature(-40), "-40°F");
+  assert.equal(thermal.formatTemperature(null), "Unavailable");
+  assert.equal(thermal.formatTemperature(61.5), "142.7°F");
+  thermal.setTemperatureUnit("c");
+  assert.equal(thermal.formatTemperature(61.5), "61.5°C");
+  thermal.setTemperatureUnit("f");
+});
+
 test("R440 suggestions keep socket and NIC identities distinct and leave unknown locations unassigned", () => {
   const machine = { id: "r440", label: "Server", metrics: { temperatures: probes } };
   const layout = thermal.suggestedLayout(machine);

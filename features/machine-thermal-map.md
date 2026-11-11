@@ -17,6 +17,10 @@ and coordinator reads the same document. Switching computers preserves unsaved d
 browser session. Explicit reload/cancel can discard those drafts.
 
 Each component reports its average, maximum, reporting/configured probe count and missing count.
+Temperature display defaults to Fahrenheit. The global °F/°C selector in the app header and thermal
+toolbar applies to every machine, GPU, aggregate, individual reading and tooltip. The preference
+persists in this browser and synchronizes across its open tabs; telemetry and alarm comparisons
+retain their original Celsius values.
 Missing probes retain their saved assignments, are shown as unavailable, and never become zeroes
 in an average. New/unassigned probes stay visible below the map. Live snapshots preserve focused
 markers, expanded components and editor inputs. Offline machines show their last readings with

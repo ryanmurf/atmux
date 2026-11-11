@@ -119,7 +119,7 @@ test("thermal screen preserves probe identity, edits, expansion and focus throug
     await cdp.evaluate("document.getElementById('machine-thermal-tab').click()");
     await until(() => cdp.evaluate("document.querySelectorAll('.thermal-marker').length === 4 && !document.querySelector('.thermal-toolbar button:last-child').disabled"), "thermal layout");
     assert.equal(await cdp.evaluate("document.querySelector('.thermal-summary').textContent.includes('37 reporting probes')"), true);
-    assert.equal(await cdp.evaluate("document.querySelector('.thermal-marker-value').textContent"), "40°C");
+    assert.equal(await cdp.evaluate("document.querySelector('.thermal-marker-value').textContent"), "104°F");
     await cdp.evaluate("document.querySelector('.thermal-marker').click(); document.querySelector('.thermal-marker').focus(); window.thermalFocused = document.activeElement");
     assert.equal(await cdp.evaluate("document.querySelector('.thermal-component .thermal-probes').hidden"), false);
     assert.equal(await cdp.evaluate("document.querySelectorAll('.thermal-component .thermal-probes li').length"), 37);
@@ -128,7 +128,7 @@ test("thermal screen preserves probe identity, edits, expansion and focus throug
     await until(() => cdp.evaluate("document.querySelector('.thermal-marker').dataset.level === 'critical'"), "critical probe propagates");
     assert.equal(await cdp.evaluate("document.activeElement === window.thermalFocused"), true);
     assert.equal(await cdp.evaluate("document.querySelector('.thermal-component .thermal-probes').hidden"), false);
-    assert.equal(await cdp.evaluate("document.querySelector('.thermal-component-hint').textContent.includes('max 101°C')"), true);
+    assert.equal(await cdp.evaluate("document.querySelector('.thermal-component-hint').textContent.includes('max 213.8°F')"), true);
     await cdp.evaluate("[...document.querySelectorAll('.thermal-toolbar button')].find(b => b.textContent === 'Customize layout').click()");
     await cdp.evaluate("const input = document.querySelector('[aria-label=\"Layout title\"]'); input.value = 'R440 lab'; input.dispatchEvent(new Event('input', {bubbles:true})); input.focus(); window.thermalEditing = input");
     broadcast();
@@ -154,11 +154,16 @@ test("thermal screen preserves probe identity, edits, expansion and focus throug
     assert.equal(layouts.has("other"), false);
     const desktop = await cdp.send("Page.captureScreenshot", { format: "png" });
     await writeFile(join(tmpdir(), "atmux-thermal-desktop.png"), Buffer.from(desktop.data, "base64"));
-    // Reload proves saved metadata is fetched from the owner, not browser memory.
+    await cdp.evaluate("document.getElementById('temperature-unit').value='c'; document.getElementById('temperature-unit').dispatchEvent(new Event('change'))");
+    assert.equal(await cdp.evaluate("document.querySelector('.thermal-marker-value').textContent.endsWith('°C')"), true);
+    // Reload proves the global unit preference persists and metadata is fetched from the owner.
     await cdp.send("Page.navigate", { url });
     await until(() => cdp.evaluate("document.getElementById('overview-status').textContent === 'Live'"), "reloaded overview");
     await cdp.evaluate("document.getElementById('machine-thermal-tab').click()");
     await until(() => cdp.evaluate("document.querySelector('.thermal-toolbar h2')?.textContent === 'R440 lab · Temperatures'"), "saved layout restored");
+    assert.equal(await cdp.evaluate("document.querySelector('.thermal-marker-value').textContent.endsWith('°C') && document.getElementById('temperature-unit').value==='c'"), true);
+    await cdp.evaluate("document.getElementById('temperature-unit').value='f'; document.getElementById('temperature-unit').dispatchEvent(new Event('change'))");
+    assert.equal(await cdp.evaluate("document.querySelector('.thermal-marker-value').textContent.endsWith('°F')"), true);
     temperatures.push({ id: "extra", label: "New sensor", celsius: 22 }); broadcast();
     await until(() => cdp.evaluate("!document.querySelector('.thermal-unassigned').hidden"), "new unassigned sensor stays visible");
     assert.equal(await cdp.evaluate("document.querySelector('.thermal-unassigned').textContent.includes('New sensor')"), true);

@@ -2535,11 +2535,11 @@ test("GPU formatting exposes every available bounded device counter without inve
     core_count: 96,
     unavailable: ["junction temperature"],
   };
-  assert.equal(gpuSummary(gpu), "Radeon RX 7900 XTX · 42% · 8.0 GiB / 24 GiB · 61.5°C");
+  assert.equal(gpuSummary(gpu), "Radeon RX 7900 XTX · 42% · 8.0 GiB / 24 GiB · 142.7°F");
   assert.deepEqual(gpuDetailLines(gpu), [
     "Identity · AMD · 0000:03:00.0",
     "Memory · VRAM 8.0 GiB / 24 GiB · pressure 33%",
-    "Power / thermal · power 202.4 W · limit 355 W · 61.5°C · thermal nominal",
+    "Power / thermal · power 202.4 W · limit 355 W · 142.7°F · thermal nominal",
     "Clocks · graphics 2450 MHz · memory 1250 MHz · video 930 MHz",
     "Cooling / performance · fan 48% · 1380 RPM · state high",
     "Driver / compute · driver amdgpu · runtime ROCm 7 · compute gfx1100 · 96 cores",

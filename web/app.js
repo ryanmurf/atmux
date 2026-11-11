@@ -4141,11 +4141,16 @@ function formatBytes(bytes) {
   return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
 }
 
+function formatTemperature(value, unit) {
+  const thermal = typeof module !== "undefined" && module.exports ? require("./thermal.js") : globalThis.AtmuxThermal;
+  return thermal?.formatTemperature(value, unit) ?? "Unavailable";
+}
+
 function gpuSummary(gpu = {}) {
   const parts = [gpu.name || "GPU"];
   if (gpu.utilization_percent != null) parts.push(`${gpu.utilization_percent}%`);
   if (gpu.memory_total_bytes != null) parts.push(memoryValue(gpu.memory_used_bytes, gpu.memory_total_bytes));
-  if (gpu.temperature_celsius != null) parts.push(`${gpu.temperature_celsius}°C`);
+  if (gpu.temperature_celsius != null) parts.push(formatTemperature(gpu.temperature_celsius));
   return parts.join(" · ");
 }
 
@@ -4161,7 +4166,7 @@ function gpuDetailLines(gpu = {}) {
   const powerThermal = [];
   if (gpu.power_draw_watts != null) powerThermal.push(`power ${formatDecimal(gpu.power_draw_watts)} W`);
   if (gpu.power_limit_watts != null) powerThermal.push(`limit ${formatDecimal(gpu.power_limit_watts)} W`);
-  if (gpu.temperature_celsius != null) powerThermal.push(`${formatDecimal(gpu.temperature_celsius)}°C`);
+  if (gpu.temperature_celsius != null) powerThermal.push(formatTemperature(gpu.temperature_celsius));
   if (gpu.thermal_state) powerThermal.push(`thermal ${gpu.thermal_state}`);
   if (powerThermal.length) lines.push(`Power / thermal · ${powerThermal.join(" · ")}`);
   const clocks = [];
@@ -8697,7 +8702,7 @@ function initialize() {
       title.className = "gpu-title";
       title.append(textSpan(gpu.name || "GPU", "gpu-name"));
       const chips = [];
-      if (Number.isFinite(gpu.temperature_celsius)) chips.push(`${formatDecimal(gpu.temperature_celsius)}°C`);
+      if (Number.isFinite(gpu.temperature_celsius)) chips.push(formatTemperature(gpu.temperature_celsius));
       if (Number.isFinite(gpu.power_draw_watts)) chips.push(`${formatDecimal(gpu.power_draw_watts)} W`);
       if (Number.isFinite(gpu.fan_percent)) chips.push(`fan ${gpu.fan_percent}%`);
       if (chips.length) title.append(textSpan(chips.join(" · "), "gpu-chips"));
@@ -8820,9 +8825,9 @@ function initialize() {
     for (const row of rows) {
       const item = document.createElement("li");
       item.dataset.level = row.celsius >= 95 ? "critical" : row.celsius >= 85 ? "high" : "normal";
-      item.dataset.tip = `${row.label} · ${formatDecimal(row.celsius)}°C`;
+      item.dataset.tip = `${row.label} · ${formatTemperature(row.celsius)}`;
       item.dataset.tipKey = `temperature-${row.label}`;
-      item.append(textSpan(row.label, "temperature-label"), textSpan(`${formatDecimal(row.celsius)}°C`, "temperature-value"));
+      item.append(textSpan(row.label, "temperature-label"), textSpan(formatTemperature(row.celsius), "temperature-value"));
       list.append(item);
     }
     card.append(list);
@@ -8970,6 +8975,12 @@ function initialize() {
   }
 
   const thermalView = window.AtmuxThermal?.create($("machine-thermal"), request);
+  $("temperature-unit").value = window.AtmuxThermal?.getTemperatureUnit() || "f";
+  $("temperature-unit").addEventListener("change", () => window.AtmuxThermal?.setTemperatureUnit($("temperature-unit").value));
+  window.addEventListener("atmux-temperature-unit", () => {
+    $("temperature-unit").value = window.AtmuxThermal.getTemperatureUnit();
+    render();
+  });
   $("machine-thermal-tab").disabled = !thermalView;
   for (const [id, screen] of [["machine-overview-tab", "overview"], ["machine-thermal-tab", "thermal"]]) {
     $(id).addEventListener("click", () => {

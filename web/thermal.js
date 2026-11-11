@@ -5,7 +5,26 @@
 (function (root) {
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const clamp = (value) => Math.max(5, Math.min(95, value));
-  const degrees = (value) => Number.isFinite(value) ? `${value.toFixed(1).replace(/\.0$/, "")}°C` : "Unavailable";
+  const UNIT_STORAGE_KEY = "atmux.temperature-unit.v1";
+  let temperatureUnit = "f";
+  try { if (root.localStorage?.getItem(UNIT_STORAGE_KEY) === "c") temperatureUnit = "c"; } catch (_) { /* Keep the default in private browsing. */ }
+  const getTemperatureUnit = () => temperatureUnit;
+  function formatTemperature(value, unit = temperatureUnit) {
+    if (!Number.isFinite(value)) return "Unavailable";
+    const display = unit === "c" ? value : value * 9 / 5 + 32;
+    return `${display.toFixed(1).replace(/\.0$/, "")}°${unit === "c" ? "C" : "F"}`;
+  }
+  function setTemperatureUnit(value) {
+    temperatureUnit = value === "c" ? "c" : "f";
+    try { root.localStorage?.setItem(UNIT_STORAGE_KEY, temperatureUnit); } catch (_) { /* Keep the preference in memory. */ }
+    root.dispatchEvent?.(new Event("atmux-temperature-unit"));
+  }
+  root.addEventListener?.("storage", (event) => {
+    if (event.key !== UNIT_STORAGE_KEY) return;
+    temperatureUnit = event.newValue === "c" ? "c" : "f";
+    root.dispatchEvent(new Event("atmux-temperature-unit"));
+  });
+  const degrees = formatTemperature;
 
   function readings(temperatures) {
     const counts = new Map();
@@ -118,9 +137,18 @@
     const subtitle = node("p", "meta", "Live probes · click a component to expand its readings");
     heading.append(title, subtitle);
     const actions = node("div", "thermal-actions");
+    const units = node("select", "temperature-unit-control");
+    units.setAttribute("aria-label", "Temperature unit for all machines");
+    units.title = "All machines · saved in this browser";
+    for (const [value, label] of [["f", "°F"], ["c", "°C"]]) {
+      const option = node("option", "", label); option.value = value; units.append(option);
+    }
+    units.value = getTemperatureUnit();
+    units.addEventListener("change", () => setTemperatureUnit(units.value));
+    root.addEventListener?.("atmux-temperature-unit", () => { units.value = getTemperatureUnit(); paint(); });
     const edit = button("Customize layout", beginEdit);
     const reload = button("Reload layout", () => { if (!draft || window.confirm("Discard your unsaved thermal layout changes?")) void load(); });
-    actions.append(reload, edit);
+    actions.append(units, reload, edit);
     toolbar.append(heading, actions);
     const status = node("p", "thermal-status");
     status.setAttribute("role", "status");
@@ -456,7 +484,7 @@
     };
   }
 
-  const api = { readings, groupStats, suggestedLayout, unassigned, level, create };
+  const api = { readings, groupStats, suggestedLayout, unassigned, level, create, formatTemperature, getTemperatureUnit, setTemperatureUnit };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AtmuxThermal = api;
 })(typeof window === "undefined" ? globalThis : window);
