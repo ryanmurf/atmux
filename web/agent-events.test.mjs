@@ -1,10 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-const { reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel } = createRequire(import.meta.url)("./app.js");
+const { agentEventQuery, reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel } = createRequire(import.meta.url)("./app.js");
 
 const session = { session_key: "key", machine: "tron", instance_id: "generation", status: "working" };
 const record = (type, reason = null, instance_id = "generation") => ({ event: { type, reason, instance_id, session_key: "key", machine: "tron" } });
+
+test("live badges start at recent status events and follow the returned cursor", () => {
+  const initial = agentEventQuery(null);
+  assert.equal(initial.get("tail"), "true");
+  assert.equal(initial.get("wait"), "25");
+  assert.equal(initial.has("after"), false);
+  const types = initial.get("types").split(",");
+  assert(types.includes("agent.needs_input"));
+  assert(types.includes("agent.working"));
+  assert(!types.includes("agent.message"));
+  assert.equal(types.length, 8);
+  const subsequent = agentEventQuery("epoch:123");
+  assert.equal(subsequent.get("after"), "epoch:123");
+  assert.equal(subsequent.get("types"), initial.get("types"));
+  assert.equal(subsequent.get("tail"), "true", "expired cursors must also skip retained history");
+});
 
 test("needs input events are immediate, reasoned, and cleared on working", () => {
   let events = reconcileAgentEvents(new Map(), { events: [record("agent.needs_input", "permission")] });

@@ -430,6 +430,74 @@ async fn coordinator_federates_authenticated_owner_and_tolerates_old_404_owner()
 }
 
 #[tokio::test]
+async fn browser_status_feed_tails_history_and_delivers_live_events_through_real_route() {
+    let sandbox = Sandbox::new();
+    let mut config: Config = toml::from_str(atmux::config::DEFAULT_CONFIG).unwrap();
+    config.profiles.clear();
+    config.general.project_roots.clear();
+    config.general.favorite_dirs.clear();
+    config.general.switch_on_launch = false;
+    config.node.coordinator_only = true;
+    config.events = Some(atmux::events::EventsConfig {
+        directory: Some(sandbox.path.join("events")),
+        ..Default::default()
+    });
+    let control = ControlPlane::start(config).await.unwrap();
+    let mut newest = String::new();
+    for _ in 0..250 {
+        let mut event = AgentEvent::node_started("fixture").unwrap();
+        event.event_type = "agent.needs_input".into();
+        event.reason = Some("question".into());
+        newest = event.id.clone();
+        control.append_fleet_agent_event(event).unwrap();
+    }
+    let (_shutdown, receiver) = tokio::sync::watch::channel(false);
+    let router = atmux::web::api_router(control.clone(), vec![], receiver);
+    let path = "/api/v1/fleet/agent-events?tail=true&types=agent.needs_input,agent.working&limit=3&wait=25";
+    let read_page = |uri: String| {
+        let router = router.clone();
+        async move {
+            let response = router
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = http_body_util::BodyExt::collect(response.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            serde_json::from_slice::<EventPage>(&bytes).unwrap()
+        }
+    };
+    let initial = tokio::time::timeout(Duration::from_secs(1), read_page(path.into()))
+        .await
+        .unwrap();
+    assert_eq!(initial.events.len(), 3);
+    assert_eq!(initial.events.last().unwrap().event.id, newest);
+    let mut live = AgentEvent::node_started("fixture").unwrap();
+    live.event_type = "agent.working".into();
+    let live_id = live.id.clone();
+    let mut pending = Box::pin(read_page(format!("{path}&after={}", initial.next)));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut pending)
+            .await
+            .is_err(),
+        "a current cursor must long-poll instead of replaying history"
+    );
+    control.append_fleet_agent_event(live).unwrap();
+    let update = tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap();
+    assert_eq!(update.events.len(), 1);
+    assert_eq!(update.events[0].event.id, live_id);
+}
+
+#[tokio::test]
 async fn disabled_event_api_is_404_and_query_bounds_are_400() {
     let mut config: Config = toml::from_str(atmux::config::DEFAULT_CONFIG).unwrap();
     config.profiles.clear();

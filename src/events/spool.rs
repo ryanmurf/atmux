@@ -31,6 +31,9 @@ pub struct EventPage {
 pub struct EventQuery {
     /// Opaque epoch:sequence cursor returned by the preceding page.
     pub after: Option<String>,
+    /// Start at the newest matching page when no cursor is supplied or it
+    /// expires. Subsequent pages still follow the cursor in sequence order.
+    pub tail: bool,
     /// Long poll seconds (0..=30).
     pub wait: Option<u64>,
     /// Maximum events (1..=100), also capped by 512 KiB per page.
@@ -520,7 +523,11 @@ impl EventLog {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(query.wait.unwrap_or(0));
         loop {
             let page = self.page(query, &filter)?;
-            if !page.events.is_empty() || page.reset || query.wait.unwrap_or(0) == 0 {
+            if !page.events.is_empty()
+                || page.reset
+                || (query.tail && query.after.is_none())
+                || query.wait.unwrap_or(0) == 0
+            {
                 return Ok(page);
             }
             if tokio::time::timeout_at(deadline, changed.changed())
@@ -552,6 +559,30 @@ impl EventLog {
             && (epoch != state.manifest.epoch || after < floor || after > state.manifest.high);
         if reset {
             after = floor;
+        }
+        if query.tail && (query.after.is_none() || reset) {
+            // A live status consumer needs recent state, not a replay of the
+            // retained transcript history. Return a bounded suffix, ordered
+            // chronologically, and anchor the next read at the current head.
+            let mut events = Vec::new();
+            let mut size = 1024;
+            for record in state.records.iter().rev() {
+                if filter.matches(&record.event) {
+                    let length = serde_json::to_vec(record)?.len();
+                    if events.len() >= query.limit.unwrap_or(50) || size + length > MAX_PAGE_BYTES {
+                        break;
+                    }
+                    size += length;
+                    events.push(record.clone());
+                }
+            }
+            events.reverse();
+            return Ok(EventPage {
+                epoch: state.manifest.epoch.clone(),
+                events,
+                next: format!("{}:{}", state.manifest.epoch, state.manifest.high),
+                reset,
+            });
         }
         let mut next = after;
         let mut events = Vec::new();

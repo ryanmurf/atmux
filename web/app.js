@@ -4739,6 +4739,11 @@ if (typeof module !== "undefined" && module.exports) {
   };
 }
 
+const AGENT_STATUS_EVENT_TYPES = [
+  "agent.needs_input", "agent.working", "agent.turn_completed", "agent.started",
+  "agent.exited", "session.closed", "session.archived", "session.resumed",
+];
+
 if (typeof document !== "undefined") initialize();
 
 // WebKit can leave its reveal scroll behind after dismissing the keyboard or
@@ -12933,8 +12938,7 @@ function initialize() {
     state.agentEventController = controller;
     let delay = 100;
     try {
-      const query = new URLSearchParams({ wait: "25", limit: "100" });
-      if (state.agentEventCursor) query.set("after", state.agentEventCursor);
+      const query = agentEventQuery(state.agentEventCursor);
       const response = await fetch(`/api/v1/fleet/agent-events?${query}`, { signal: controller.signal });
       if (response.status === 404) { state.agentEventAvailable = false; return; }
       if (!response.ok) throw new Error("Agent events unavailable");
@@ -12962,13 +12966,21 @@ function initialize() {
 
 // Durable lifecycle signals supplement the status classifier. Keep only
 // generation-bound state; event bodies are never rendered as HTML.
+function agentEventQuery(cursor) {
+  const query = new URLSearchParams({
+    wait: "25", limit: "100", tail: "true", types: AGENT_STATUS_EVENT_TYPES.join(","),
+  });
+  if (cursor) query.set("after", cursor);
+  return query;
+}
+
 function reconcileAgentEvents(previous, page) {
   const next = page?.reset ? new Map() : new Map(previous instanceof Map ? previous : []);
   for (const record of Array.isArray(page?.events) ? page.events.slice(0, 100) : []) {
     const event = record?.event;
     if (!event || typeof event.session_key !== "string" || typeof event.machine !== "string") continue;
     const type = event.type;
-    if (!["agent.needs_input", "agent.working", "agent.turn_completed", "agent.started", "agent.exited", "session.closed", "session.archived", "session.resumed"].includes(type)) continue;
+    if (!AGENT_STATUS_EVENT_TYPES.includes(type)) continue;
     next.delete(event.session_key);
     next.set(event.session_key, { instance: event.instance_id, machine: event.machine, type, reason: type === "agent.needs_input" ? event.reason : type === "agent.turn_completed" ? "idle_prompt" : null });
     if (next.size > 4096) next.delete(next.keys().next().value);
@@ -12996,4 +13008,4 @@ function needsInputShortLabel(reason) {
   return NEEDS_INPUT_LABELS[reason] || "";
 }
 
-if (typeof module !== "undefined" && module.exports) Object.assign(module.exports, { reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel });
+if (typeof module !== "undefined" && module.exports) Object.assign(module.exports, { agentEventQuery, reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel });

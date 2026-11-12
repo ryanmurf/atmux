@@ -89,6 +89,10 @@ test("mobile navigation persists preferences and session actions retain the sele
   const server = createServer((request, response) => {
     const path = new URL(request.url, "http://fixture").pathname;
     if (path === "/api/v1/fleet/agent-events") {
+      const query = new URL(request.url, "http://fixture").searchParams;
+      assert.equal(query.get("tail"), "true");
+      assert(query.get("types").split(",").includes("agent.needs_input"));
+      assert(!query.get("types").split(",").includes("agent.message"));
       const seq = eventPhase === "agent.needs_input" ? 1 : 2;
       const next = `${agentSessionKey}:${seq}`;
       const after = new URL(request.url, "http://fixture").searchParams.get("after");

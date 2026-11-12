@@ -565,6 +565,132 @@ async fn spool_paging_filtered_cursors_and_long_poll_do_not_lose_wakeups() {
 }
 
 #[tokio::test]
+async fn spool_tail_starts_at_recent_filtered_events_then_follows_without_gaps() {
+    let temp = Temp::new();
+    let log = EventLog::open(temp.0.join("log"), EventsConfig::default()).unwrap();
+    let mut wanted = Vec::new();
+    for index in 0..250 {
+        let mut item = event();
+        if index % 2 == 0 {
+            wanted.push(item.id.clone());
+        } else {
+            item.event_type = "agent.working".into();
+            item.reason = None;
+        }
+        log.append(item).unwrap();
+    }
+    let query = EventQuery {
+        tail: true,
+        limit: Some(3),
+        types: Some("agent.needs_input".into()),
+        wait: Some(25),
+        ..EventQuery::default()
+    };
+    let page = tokio::time::timeout(Duration::from_secs(1), log.read(&query))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.events.iter().map(|v| &v.event.id).collect::<Vec<_>>(),
+        wanted[wanted.len() - 3..].iter().collect::<Vec<_>>()
+    );
+    assert!(
+        page.next.ends_with(":250"),
+        "cursor includes later unmatched events"
+    );
+    assert!(!page.reset);
+    let mut new_ids = Vec::new();
+    for _ in 0..5 {
+        let item = event();
+        new_ids.push(item.id.clone());
+        log.append(item).unwrap();
+    }
+    let next = log
+        .read(&EventQuery {
+            after: Some(page.next),
+            ..query.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        next.events.iter().map(|v| &v.event.id).collect::<Vec<_>>(),
+        new_ids[..3].iter().collect::<Vec<_>>()
+    );
+    let last = log
+        .read(&EventQuery {
+            after: Some(next.next),
+            ..query.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        last.events.iter().map(|v| &v.event.id).collect::<Vec<_>>(),
+        new_ids[3..].iter().collect::<Vec<_>>()
+    );
+    let reset = log
+        .read(&EventQuery {
+            after: Some("00000000-0000-7000-8000-000000000000:1".into()),
+            ..query
+        })
+        .await
+        .unwrap();
+    assert!(reset.reset);
+    assert_eq!(
+        reset.events.iter().map(|v| &v.event.id).collect::<Vec<_>>(),
+        new_ids[2..].iter().collect::<Vec<_>>()
+    );
+    assert!(reset.next.ends_with(":255"));
+    // Audit/federation readers keep the default oldest-first contract.
+    let audit = log
+        .read(&EventQuery {
+            limit: Some(1),
+            ..EventQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit.events[0].event.id, wanted[0]);
+}
+
+#[tokio::test]
+async fn spool_tail_empty_snapshot_returns_immediately_and_respects_byte_limit() {
+    let temp = Temp::new();
+    let log = EventLog::open(temp.0.join("log"), EventsConfig::default()).unwrap();
+    let query = EventQuery {
+        tail: true,
+        wait: Some(25),
+        limit: Some(100),
+        ..EventQuery::default()
+    };
+    let empty = tokio::time::timeout(Duration::from_secs(1), log.read(&query))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(empty.events.is_empty());
+    for _ in 0..20 {
+        let mut item = event();
+        item.detail = json!({"text": "x".repeat(48 * 1024)});
+        log.append(item).unwrap();
+    }
+    let page = log.read(&query).await.unwrap();
+    assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_PAGE_BYTES);
+    assert!(page.events.len() < 20);
+    assert_eq!(page.events.last().unwrap().seq, 20);
+    assert!(page.next.ends_with(":20"));
+    let filtered = tokio::time::timeout(
+        Duration::from_secs(1),
+        log.read(&EventQuery {
+            types: Some("agent.exited".into()),
+            ..query
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(filtered.events.is_empty());
+    assert_eq!(filtered.next, page.next);
+}
+
+#[tokio::test]
 async fn spool_restarts_rotation_retention_reset_and_partial_tail_recovery() {
     use std::io::Write as _;
     let temp = Temp::new();
