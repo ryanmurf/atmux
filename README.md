@@ -981,6 +981,9 @@ with `Stop`, and replacing it would discard the user's notification program.
 Both HTTP routes share the existing auth policy. Query parameters are `after`
 (opaque cursor), `wait` (0..30), `limit` (1..100, default 50), and exact filters
 `types`, `machine`, `session_key`, `reasons` (type/reason lists are comma separated).
+Live status consumers can set `tail=true` to start with the newest matching
+bounded page, including after a cursor reset, then follow `next` normally.
+The default remains oldest-first for history and durable consumers.
 Responses are `{epoch, events: [{seq, event}], next, reset}` and at most 512 KiB.
 Use `next` even on filtered empty pages. `reset` means an epoch changed, a cursor
 was ahead, or retention removed its preceding records; resume at the returned
