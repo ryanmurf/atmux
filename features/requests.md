@@ -17,6 +17,7 @@ implementation record. Status is governed by the gates in [README.md](README.md)
 | Give R440 a per-computer thermal map with probe labels, component averages and expandable individual readings | `machine-thermal-map.md` | Deployed and live-tested 2026-11-11; independent reviews pending |
 | Keep Midnight connected through either its LAN or VPN address | `machine-lan-vpn.md` | Deployed; VPN live-tested and primary recovery unit-tested; reviews pending |
 | Investigate and fix a slow console | `console-event-performance.md` | Deployed and live-tested 2026-11-12; event startup traffic reduced 99.55%; reviews pending |
+| Keep atmux's resource overhead minimal and check the live fleet | `minimal-runtime-overhead.md` | Deployed fleet-wide; native/platform tests and before/after resource samples passed; reviews pending |
 | Collect comprehensive GPU statistics from every box, including Macs | `comprehensive-gpu-telemetry.md` | Implementation active |
 | Hide the `atmux-web` service tmux session from the user session list | `completed/agent-interaction-controls.md` | Completed |
 | Keep Midnight on its Aqua tmux server so Claude can read the login Keychain | `completed/mac-and-max-runtime.md` | Completed and standing constraint |
