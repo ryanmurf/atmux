@@ -169,7 +169,10 @@ enum PulseCommand {
     },
 }
 
-#[tokio::main]
+// Most work is waiting on sockets. Hardware and process inspection run on
+// blocking workers; sizing the async pool to a 64-core host wastes threads,
+// especially for the short-lived native hook client.
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(Commands::Hook { harness, event }) = &cli.command {

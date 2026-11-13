@@ -32,6 +32,10 @@ use crate::{
 static BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 static PANE_IDENTITY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(target_os = "linux")]
+#[path = "tmux_process.rs"]
+mod linux_process;
+
 thread_local! {
     static TMUX_SOCKET_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -618,7 +622,13 @@ impl Tmux {
             return Ok(Vec::new());
         }
         let output = check_output(&raw_output, &summary)?;
-        let process_table = ProcessTable::load();
+        let roots = output
+            .lines()
+            .filter_map(parse_pane)
+            .filter(|pane| pane.name != RESERVED_SERVICE_SESSION)
+            .map(|pane| pane.pane_pid)
+            .collect::<Vec<_>>();
+        let process_table = ProcessTable::load(&roots);
         let selected = select_session_panes(&output, &process_table);
 
         let mut sessions = Vec::with_capacity(selected.len());
@@ -3845,7 +3855,18 @@ struct ProcessTable {
 }
 
 impl ProcessTable {
-    fn load() -> Self {
+    #[cfg(target_os = "linux")]
+    fn load(roots: &[u32]) -> Self {
+        Self {
+            entries: linux_process::load(Path::new("/proc"), roots),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn load(roots: &[u32]) -> Self {
+        if roots.is_empty() {
+            return Self::default();
+        }
         let Ok(output) = Command::new("ps")
             .args(["-axo", "pid=,ppid=,etime=,command="])
             .output()
@@ -3946,6 +3967,7 @@ impl ProcessTable {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn parse_elapsed(value: &str) -> Option<Duration> {
     let (days, clock) = if let Some((days, clock)) = value.split_once('-') {
         (days.parse::<u64>().ok()?, clock)
@@ -6794,7 +6816,7 @@ mod tests {
             Ok("claude") | Err(_) => AgentKind::Claude,
             _ => panic!("unsupported live check agent kind"),
         };
-        let (pid, started) = ProcessTable::load()
+        let (pid, started) = ProcessTable::load(&[root_pid])
             .agent_process_under(root_pid, kind)
             .expect("live pane must have one detected native agent process");
         let session = Session {

@@ -6102,25 +6102,16 @@ pub(crate) fn native_process_start_stamp(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    let output = std::process::Command::new("ps")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
-    if text.is_empty()
-        || text.len() > 64
-        || !text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b' ' || byte == b':')
-    {
-        return None;
-    }
-    Some(format!("macos:{text}"))
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    let started = system.process(pid)?.start_time();
+    (started > 0).then(|| format!("macos:{started}"))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

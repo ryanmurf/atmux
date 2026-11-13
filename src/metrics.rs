@@ -33,6 +33,7 @@ pub use disk::DiskVolume;
 pub use host::{CpuDetail, LoadAverage, MemoryDetail, MemorySegment, ProcessGroup};
 
 const GPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+const HARDWARE_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_STDOUT_LIMIT: usize = 256 * 1024;
 const MAX_GPU_DEVICES: usize = 16;
@@ -423,6 +424,8 @@ impl<'de> Deserialize<'de> for MachineMetrics {
 /// Retains the prior CPU sample and throttles optional hardware utilities.
 #[derive(Debug)]
 pub struct HardwareSampler {
+    sampled_at: Option<Instant>,
+    cached: MachineMetrics,
     system: System,
     components: Components,
     kernel_version: Option<String>,
@@ -435,10 +438,21 @@ pub struct HardwareSampler {
 
 impl Default for HardwareSampler {
     fn default() -> Self {
+        // sysinfo otherwise caches up to half the descriptor limit: thousands
+        // of /proc files on a busy host, for a process view sampled every 15s.
+        #[cfg(target_os = "linux")]
+        {
+            static LIMIT: std::sync::Once = std::sync::Once::new();
+            LIMIT.call_once(|| {
+                sysinfo::set_open_files_limit(64);
+            });
+        }
         let mut system = System::new();
         system.refresh_cpu_usage();
         system.refresh_memory();
         Self {
+            sampled_at: None,
+            cached: MachineMetrics::default(),
             system,
             components: Components::new_with_refreshed_list(),
             kernel_version: bounded_optional(System::kernel_version()),
@@ -456,9 +470,15 @@ impl HardwareSampler {
     /// telemetry.
     #[must_use]
     pub fn sample(&mut self) -> MachineMetrics {
+        if self
+            .sampled_at
+            .is_some_and(|at| at.elapsed() < HARDWARE_SAMPLE_INTERVAL)
+        {
+            return self.cached.clone();
+        }
+        let sampled_at = Instant::now();
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
-        self.components.refresh(false);
         if self
             .gpu_sampled_at
             .is_none_or(|sampled_at| sampled_at.elapsed() >= GPU_SAMPLE_INTERVAL)
@@ -466,27 +486,14 @@ impl HardwareSampler {
             self.gpu_sample = gpu_metrics();
             self.gpu_sampled_at = Some(Instant::now());
         }
-        let temperatures = self
-            .components
-            .list()
-            .iter()
-            .take(MAX_TEMPERATURES)
-            .filter_map(|component| {
-                let celsius = component.temperature()?;
-                celsius.is_finite().then(|| TemperatureReading {
-                    label: bounded_text(component.label(), MAX_TEXT_BYTES),
-                    celsius: round_one_decimal(celsius),
-                    critical_celsius: component.critical(),
-                    ..TemperatureReading::default()
-                })
-            })
-            .collect();
         #[cfg(target_os = "linux")]
         let temperatures = temperature::linux_temperatures(Path::new("/sys/class/hwmon"))
             .filter(|readings| !readings.is_empty())
-            .unwrap_or(temperatures);
+            .unwrap_or_else(|| self.component_temperatures());
+        #[cfg(not(target_os = "linux"))]
+        let temperatures = self.component_temperatures();
         let host = self.host.sample(&mut self.system);
-        MachineMetrics {
+        let metrics = MachineMetrics {
             cpu_percent: finite_percent(self.system.global_cpu_usage()),
             memory_used_bytes: self.system.used_memory(),
             memory_total_bytes: self.system.total_memory(),
@@ -501,7 +508,28 @@ impl HardwareSampler {
             processes: host.processes,
             process_count: host.process_count,
             disks: self.disks.sample(),
-        }
+        };
+        self.sampled_at = Some(sampled_at);
+        self.cached = metrics.clone();
+        metrics
+    }
+
+    fn component_temperatures(&mut self) -> Vec<TemperatureReading> {
+        self.components.refresh(false);
+        self.components
+            .list()
+            .iter()
+            .take(MAX_TEMPERATURES)
+            .filter_map(|component| {
+                let celsius = component.temperature()?;
+                celsius.is_finite().then(|| TemperatureReading {
+                    label: bounded_text(component.label(), MAX_TEXT_BYTES),
+                    celsius: round_one_decimal(celsius),
+                    critical_celsius: component.critical(),
+                    ..TemperatureReading::default()
+                })
+            })
+            .collect()
     }
 }
 
@@ -1693,6 +1721,26 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn fast_session_refreshes_reuse_hardware_snapshot_without_running_collectors() {
+        let mut sampler = HardwareSampler::default();
+        sampler.cached.cpu_percent = Some(42);
+        sampler.cached.temperatures.push(TemperatureReading {
+            label: "cached probe".into(),
+            celsius: 47.0,
+            ..TemperatureReading::default()
+        });
+        let at = Instant::now();
+        sampler.sampled_at = Some(at);
+        for _ in 0..100 {
+            let metrics = sampler.sample();
+            assert_eq!(metrics.cpu_percent, Some(42));
+            assert_eq!(metrics.temperatures[0].celsius.to_bits(), 47.0_f32.to_bits());
+        }
+        assert!(sampler.gpu_sampled_at.is_none());
+        assert_eq!(sampler.sampled_at, Some(at));
+    }
 
     const NVIDIA_FIXTURE: &str = "GPU-1234, 00000000:01:00.0, NVIDIA RTX 5090, 590.12, P2, 41, 12000, 32768, 66, 312.4, 575.0, 2415, 14001, 2100, 47, 12.0";
     const APPLE_PROFILER_FIXTURE: &str = r#"{
