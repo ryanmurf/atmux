@@ -31,7 +31,10 @@ with (root/'calls').open('a') as out: out.write(json.dumps(args)+'\n')
 time.sleep(.03)
 if (root/'fail').exists():
  print('secret-token-never-return-this',file=sys.stderr);sys.exit(1)
-if '/log?' in path: print('<script>log text</script>');sys.exit(0)
+if '/log?' in path:
+ if (root/'replace-on-log').exists():
+  pod=json.loads((root/'pod.json').read_text());pod['metadata']['uid']='replacement';(root/'pod.json').write_text(json.dumps(pod))
+ print('<script>log text</script>');sys.exit(0)
 if '/metrics.k8s.io/' in path:
  if (root/'no-metrics').exists(): sys.exit(1)
  print((root/'metrics.json').read_text());sys.exit(0)
@@ -239,6 +242,21 @@ async fn logs_verify_fresh_node_uid_and_container_before_bounded_read() {
             .count(),
         1
     );
+    pod["spec"]["nodeName"] = json!("worker-1");
+    fs::write(
+        fixture.root.join("pod.json"),
+        serde_json::to_vec(&pod).unwrap(),
+    )
+    .unwrap();
+    fs::write(fixture.root.join("replace-on-log"), "").unwrap();
+    let error = reader
+        .logs(fixture.config.clone(), "worker".into(), Fixture::query())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        crate::control::error_kind(&error),
+        crate::control::ErrorKind::Conflict
+    );
 }
 
 #[tokio::test]
@@ -304,6 +322,38 @@ fn completed_and_init_failures_have_correct_health() {
             .iter()
             .any(|c| c.init && c.status == "ImagePullBackOff")
     );
+    assert_eq!(parsed.status, "ImagePullBackOff");
+    pod["spec"]["initContainers"] = json!([]);
+    pod["status"]["phase"] = json!("Failed");
+    pod["status"]["containerStatuses"] =
+        json!([{"name":"api","ready":false,"state":{"terminated":{"reason":"Completed"}}}]);
+    assert!(!parse_pod(&pod).healthy);
+    pod["status"]["reason"] = json!("Evicted");
+    assert_eq!(parse_pod(&pod).status, "Evicted");
+    pod["status"]["reason"] = Value::Null;
+    pod["status"]["phase"] = json!("Running");
+    pod["status"]["containerStatuses"] =
+        json!([{"name":"api","ready":true,"state":{"running":{}}}]);
+    pod["status"]["conditions"] =
+        json!([{"type":"Ready","status":"False","message":"Waiting for external readiness gate"}]);
+    let parsed = parse_pod(&pod);
+    assert!(!parsed.healthy);
+    assert_eq!(parsed.status, "Not ready");
+}
+
+#[test]
+fn pod_metrics_include_running_native_init_sidecars() {
+    let mut pods = vec![parse_pod(
+        &json!({"metadata":{"namespace":"apps","name":"api"},"spec":{"containers":[{"name":"api"}],"initContainers":[{"name":"proxy","restartPolicy":"Always"}]}}),
+    )];
+    apply_metrics(
+        &mut pods,
+        &[
+            json!({"metadata":{"namespace":"apps","name":"api"},"containers":[{"name":"api","usage":{"cpu":"100m","memory":"64Mi"}},{"name":"proxy","usage":{"cpu":"25m","memory":"32Mi"}}]}),
+        ],
+    );
+    assert_eq!(pods[0].cpu_millicores, Some(125.0));
+    assert_eq!(pods[0].memory_bytes, Some(100_663_296.0));
 }
 
 #[tokio::test]

@@ -241,6 +241,14 @@ impl KubernetesReader {
             ensure!(found, "The selected container is no longer present");
             let path = format!("{path}/log?container={}&tailLines=100&limitBytes={MAX_LOG_BYTES}&timestamps=true&follow=false", query.container);
             let (bytes, truncated) = raw(&config, &path, MAX_LOG_BYTES, 4)?;
+            // Log reads have no UID precondition. Discard bytes if a same-name
+            // replacement happened during the read, including a move to another node.
+            let verify_path = format!("/api/v1/namespaces/{}/pods/{}", query.namespace, query.pod);
+            let current: Value = serde_json::from_slice(&raw(&config, &verify_path, MAX_JSON_BYTES, 4)?.0)
+                .map_err(|_| anyhow::anyhow!("Kubernetes returned an invalid pod document"))?;
+            if text(&current,"/metadata/uid") != query.uid || text(&current,"/spec/nodeName") != node {
+                return Err(crate::control::conflict("This pod changed during the log read. Refresh the workload list."));
+            }
             Ok(PodLog { truncated: truncated || bytes.len() >= MAX_LOG_BYTES, text: String::from_utf8_lossy(&bytes).into_owned() })
         }).await?
     }
@@ -328,6 +336,7 @@ fn collect(config: &KubernetesConfig, node: &str) -> Result<KubernetesSnapshot> 
     Ok(snapshot)
 }
 
+#[allow(clippy::too_many_lines)] // One bounded projection ties pod/container health to the displayed fields.
 fn parse_pod(value: &Value) -> Pod {
     let mut containers = Vec::new();
     for (spec_key, status_key, init) in [
@@ -370,11 +379,17 @@ fn parse_pod(value: &Value) -> Pod {
     let phase = text(value, "/status/phase");
     let ready = containers.iter().filter(|c| !c.init && c.ready).count();
     let total = containers.iter().filter(|c| !c.init).count();
+    let ready_condition = value["status"]["conditions"]
+        .as_array()
+        .and_then(|items| items.iter().find(|c| c["type"] == "Ready"))
+        .is_none_or(|condition| condition["status"] == "True");
     let failing = containers
         .iter()
         .filter(|c| c.status != "Running" && !(c.init && c.status == "Completed"))
         .min_by_key(|c| {
-            if c.status == "Pending" {
+            if c.status == "Completed" {
+                3
+            } else if c.status == "Pending" {
                 2
             } else {
                 i32::from(!c.init)
@@ -384,21 +399,33 @@ fn parse_pod(value: &Value) -> Pod {
         "Terminating".to_owned()
     } else if phase == "Succeeded" {
         "Completed".to_owned()
+    } else if phase == "Failed" && !text(value, "/status/reason").is_empty() {
+        text(value, "/status/reason")
     } else if let Some(container) = failing {
-        container.status.clone()
-    } else if phase == "Running" && ready < total {
+        if container.status == "Completed" && phase != "Succeeded" {
+            phase.clone()
+        } else {
+            container.status.clone()
+        }
+    } else if phase == "Running" && (ready < total || !ready_condition) {
         "Not ready".to_owned()
     } else {
         phase.clone()
     };
-    let message = failing.and_then(|c| c.message.clone()).or_else(|| {
-        value["status"]["conditions"]
-            .as_array()?
-            .iter()
-            .find(|c| c["status"] == "False")
-            .map(|c| text(c, "/message"))
-            .filter(|s| !s.is_empty())
-    });
+    let message = failing
+        .and_then(|c| c.message.clone())
+        .or_else(|| {
+            let message = text(value, "/status/message");
+            (!message.is_empty()).then_some(message)
+        })
+        .or_else(|| {
+            value["status"]["conditions"]
+                .as_array()?
+                .iter()
+                .find(|c| c["status"] == "False")
+                .map(|c| text(c, "/message"))
+                .filter(|s| !s.is_empty())
+        });
     let owner = value["metadata"]["ownerReferences"]
         .as_array()
         .and_then(|owners| owners.iter().find(|o| o["controller"] == true))
@@ -407,7 +434,12 @@ fn parse_pod(value: &Value) -> Pod {
         uid: text(value, "/metadata/uid"),
         namespace: text(value, "/metadata/namespace"),
         name: text(value, "/metadata/name"),
-        healthy: status == "Completed" || (status == "Running" && ready == total && total > 0),
+        healthy: (phase == "Succeeded" && status == "Completed")
+            || (phase == "Running"
+                && status == "Running"
+                && ready == total
+                && total > 0
+                && ready_condition),
         phase,
         status,
         ready,
@@ -473,18 +505,21 @@ fn apply_metrics(pods: &mut [Pod], metrics: &[Value]) {
             container.cpu_millicores = quantity(usage.pointer("/usage/cpu"), true);
             container.memory_bytes = quantity(usage.pointer("/usage/memory"), false);
         }
-        pod.cpu_millicores = pod
-            .containers
-            .iter()
-            .filter(|c| !c.init)
-            .map(|c| c.cpu_millicores)
-            .sum();
-        pod.memory_bytes = pod
-            .containers
-            .iter()
-            .filter(|c| !c.init)
-            .map(|c| c.memory_bytes)
-            .sum();
+        // Metrics may also include running native init sidecars. Include all
+        // measured containers rather than losing their usage from pod totals.
+        if let Some(containers) = metric["containers"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            pod.cpu_millicores = containers
+                .iter()
+                .map(|c| quantity(c.pointer("/usage/cpu"), true))
+                .sum();
+            pod.memory_bytes = containers
+                .iter()
+                .map(|c| quantity(c.pointer("/usage/memory"), false))
+                .sum();
+        }
     }
 }
 
