@@ -4,6 +4,7 @@
   const REFRESH_MS = 15_000;
   const cpu = (value) => Number.isFinite(value) ? `${value < 10 ? value.toFixed(1) : Math.round(value)}m` : "—";
   const memory = (value) => Number.isFinite(value) ? value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(1)} GiB` : `${Math.round(value / 1024 ** 2)} MiB` : "—";
+  const finished = (pod) => pod.phase === "Succeeded" || pod.phase === "Failed";
   function age(value, now = Date.now()) {
     const parsed = Date.parse(value);
     if (!Number.isFinite(parsed)) return "—";
@@ -36,7 +37,7 @@
     };
     let machine = null, data = null, timer = null, controller = null, sequence = 0;
     let logController = null, logSequence = 0, selectedUid = null, inspectorUid = null, namespace = "", search = "", issuesOnly = false;
-    let loading = false, failure = "";
+    let loading = false, failure = "", includeFinished = false;
     const rows = new Map();
     const header = node("header", "kube-header");
     const heading = node("div");
@@ -57,7 +58,11 @@
     searchInput.setAttribute("aria-label", "Search Kubernetes pods"); searchInput.maxLength = 256;
     searchInput.addEventListener("input", () => { search = searchInput.value; paintPods(); });
     const count = node("span", "meta"); count.setAttribute("role", "status");
-    tools.append(searchInput, count);
+    const finishedLabel = node("label", "kube-finished");
+    const finishedInput = node("input"); finishedInput.type = "checkbox";
+    finishedInput.addEventListener("change", () => { includeFinished = finishedInput.checked; paint(); });
+    finishedLabel.append(finishedInput, document.createTextNode("Include finished pods"));
+    tools.append(searchInput, finishedLabel, count);
     const scroll = node("div", "kube-table-scroll");
     const table = node("table", "kube-pods"); table.setAttribute("aria-label", "Pods assigned to this node");
     const head = node("thead"), headRow = node("tr");
@@ -77,7 +82,7 @@
       const changed = next?.id !== machine?.id;
       machine = next; sequence++; controller?.abort(); controller = null; clearTimer(); cancelLogs(); loading = false;
       if (changed) {
-        data = null; failure = ""; selectedUid = null; inspectorUid = null; namespace = ""; search = ""; issuesOnly = false;
+        data = null; failure = ""; selectedUid = null; inspectorUid = null; namespace = ""; search = ""; issuesOnly = false; includeFinished = false; finishedInput.checked = false;
         searchInput.value = ""; rows.clear(); body.replaceChildren(); inspector.replaceChildren(); inspector.hidden = true;
       }
       if (!machine) return;
@@ -114,8 +119,11 @@
       notice.dataset.stale = String(stale); notice.hidden = !notice.textContent;
       if (data && !data.enabled) { notice.textContent = "Kubernetes inspection is not enabled on this computer."; notice.hidden = false; }
       if (data?.truncated) { notice.textContent += " This is a partial pod list; totals cover only the displayed sample."; notice.hidden = false; }
-      const pods = data?.pods || [], groups = namespaces(pods), issues = pods.filter((p) => !p.healthy).length;
-      health.textContent = data?.observed_at_ms ? `${issues ? `${issues} pod${issues === 1 ? " needs" : "s need"} attention` : "No workload issues"}${stale ? " in last readings" : ""} · ${pods.length} pods · ${groups.length} namespaces` : "Loading Kubernetes workloads…";
+      const allPods = data?.pods || [], pods = allPods.filter((p) => includeFinished || !finished(p));
+      const groups = namespaces(pods), issues = pods.filter((p) => !p.healthy && !finished(p)).length;
+      const active = allPods.filter((p) => !finished(p)).length;
+      const failed = allPods.filter((p) => p.phase === "Failed").length;
+      health.textContent = data?.observed_at_ms ? `${issues ? `${issues} pod${issues === 1 ? " needs" : "s need"} attention` : "No active workload issues"}${stale ? " in last readings" : ""} · ${active} active pods · ${groups.length} namespaces${includeFinished && failed ? ` · ${failed} finished with failures` : ""}` : "Loading Kubernetes workloads…";
       if (data?.enabled === false) health.textContent = "Kubernetes unavailable";
       health.dataset.level = issues ? "warning" : "normal"; health.setAttribute("aria-pressed", String(issuesOnly));
       health.title = "Show only pods that need attention"; health.disabled = !data?.observed_at_ms;
@@ -138,7 +146,7 @@
       paintPods();
     }
     function paintPods() {
-      const pods = filterPods(data?.pods || [], namespace, search, issuesOnly);
+      const pods = filterPods((data?.pods || []).filter((p) => (includeFinished || !finished(p)) && (!issuesOnly || !finished(p))), namespace, search, issuesOnly);
       count.textContent = `${pods.length} pod${pods.length === 1 ? "" : "s"}${issuesOnly ? " needing attention" : ""}`;
       const shown = new Set(pods.map((pod) => pod.uid));
       for (const [uid, row] of rows) if (!shown.has(uid)) { row.tr.remove(); rows.delete(uid); }
@@ -229,7 +237,7 @@
     });
     return { show };
   }
-  const api = { create, namespaces, filterPods, cpu, memory, age };
+  const api = { create, namespaces, filterPods, cpu, memory, age, finished };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.AtmuxKubernetes = api;
 })(globalThis);

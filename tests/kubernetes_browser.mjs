@@ -87,10 +87,13 @@ test("Kubernetes page filters namespaces, preserves inspector/logs and stops hid
     await until(()=>cdp.evaluate("document.getElementById('overview-status').textContent==='Live'"),"live console");
     assert.equal(calls.length,0,"no Kubernetes calls before opening its tab");
     await cdp.evaluate("document.getElementById('machine-kubernetes-tab').click()");
-    await until(()=>cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length===3"),"pod rows");
+    await until(()=>cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length===2"),"active pod rows");
+    await cdp.evaluate("document.querySelector('.kube-finished input').click()");
+    assert.equal(await cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length"),3);
+    await cdp.evaluate("document.querySelector('.kube-finished input').click()");
     assert.equal(await cdp.evaluate("document.querySelector('.kube-pod-name').textContent"),pod.name);
     await cdp.evaluate("[...document.querySelectorAll('.kube-namespace')].find(b=>b.dataset.kubeNamespace==='apps').click()");
-    assert.equal(await cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length"),2);
+    assert.equal(await cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length"),1);
     await cdp.evaluate("document.querySelector('.kube-pod-name').click()");
     await until(()=>cdp.evaluate("!document.querySelector('.kube-detail').hidden"),"pod inspector");
     await cdp.evaluate("document.querySelector('.kube-log-actions button').click()");
@@ -108,7 +111,7 @@ test("Kubernetes page filters namespaces, preserves inspector/logs and stops hid
     if(screenshotDir) {const shot=await cdp.send("Page.captureScreenshot",{format:"png"});await writeFile(join(screenshotDir,"kubernetes-mobile.png"),Buffer.from(shot.data,"base64"));}
     fail=true;
     await until(()=>cdp.evaluate("document.querySelector('.kube-notice').textContent.includes('Could not refresh')"),"stale notice");
-    assert.equal(await cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length"),2);
+    assert.equal(await cdp.evaluate("document.querySelectorAll('.kube-pods tbody tr:not(.kube-inspector-row)').length"),1);
     fail=false;
     await cdp.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))");
     const hiddenCalls=calls.length;await new Promise(resolve=>setTimeout(resolve,500));assert.equal(calls.length,hiddenCalls,"hidden tab must not poll");

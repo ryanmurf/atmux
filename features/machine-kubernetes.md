@@ -8,6 +8,8 @@ Add a Kubernetes tab only to computers whose owner enables Kubernetes inspection
 namespaces, pods, readiness, restarts, container CPU/memory and failure reasons. Hardware and
 node resource summaries already exist in Overview and are deliberately not repeated here.
 Only pods assigned to this Kubernetes node belong on its computer page.
+Active pods are shown by default. An explicit Include finished pods toggle reveals retained
+completed/failed objects; historical NodeShutdown records do not count as active incidents.
 
 Design guidance: Anthropic's frontend-design skill, installed from
 https://github.com/anthropics/skills/tree/main/skills/frontend-design and read locally.
