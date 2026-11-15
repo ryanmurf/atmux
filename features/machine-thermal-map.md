@@ -13,8 +13,9 @@ This was absent from the original collector, rather than lost by the saved map.
 Added opt-in `[ipmi]` collection with stable BMC sensor numbers, independent thirty-second
 background reads, a four-second helper bound (three-second privileged timeout), and a ninety-second
 expiry. The tmux refresh path never waits for the BMC. No remote iDRAC credentials or management
-writes. Suggested maps place inlet at the front and exhaust at the rear; existing maps preserve
-operator edits until explicitly updated. Setup and the narrow sudoers rule are in `docs/new-machine.md`.
+writes. R440 keeps `NoNewPrivileges=true`: a fixed root oneshot/timer publishes temperature SDRs
+to a read-only cache and the unprivileged atmux collector reads only fresh cache contents. Suggested maps place inlet at the front and exhaust at the rear; existing maps preserve
+operator edits until explicitly updated. Setup and the optional direct-collector sudoers rule are in `docs/new-machine.md`.
 Verification and deployment evidence will be recorded after the focused checks.
 
 ## Request and behavior

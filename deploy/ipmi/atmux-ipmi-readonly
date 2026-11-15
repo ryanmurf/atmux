@@ -1,0 +1,12 @@
+#!/bin/sh
+# Called by the unprivileged atmux collector. Ignore its fixed ipmitool args.
+set -eu
+sensor_file=/run/atmux-ipmi/temperatures.txt
+if [ -r "$sensor_file" ]; then
+    sensor_age=$(( $(date +%s) - $(stat -c %Y "$sensor_file") ))
+    # Return an empty successful sample when the producer has stopped. The
+    # thirty-second collector cadence drops stale probes within ninety seconds.
+    if [ "$sensor_age" -ge 0 ] && [ "$sensor_age" -lt 60 ]; then
+        exec /usr/bin/cat "$sensor_file"
+    fi
+fi

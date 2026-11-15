@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh atmux BMC temperature readings
+
+[Timer]
+OnBootSec=10
+OnUnitActiveSec=30
+AccuracySec=1
+Unit=atmux-ipmi-temperatures.service
+
+[Install]
+WantedBy=timers.target

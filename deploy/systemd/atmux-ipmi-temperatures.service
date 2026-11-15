@@ -1,0 +1,15 @@
+[Unit]
+Description=Read server BMC temperature sensors for atmux
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/atmux-ipmi-temperatures
+User=root
+NoNewPrivileges=true
+TimeoutStartSec=5
+RuntimeDirectory=atmux-ipmi
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/atmux-ipmi

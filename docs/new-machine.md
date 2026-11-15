@@ -416,25 +416,39 @@ Pod stats are Kubernetes workload metrics, separate from the Overview's host CPU
 
 ## 12. Optional server BMC temperature probes
 
-The normal Linux collector reads hwmon. Server chassis inlet/exhaust sensors may instead be
-available through the local IPMI device. On Linux with `/dev/ipmi0`, install `ipmitool`, then
-enable the bounded background collector in the owner's config:
+Linux hwmon does not necessarily expose server chassis inlet/exhaust sensors. For a Linux
+server with `/dev/ipmi0`, install `ipmitool` and the repository's fixed root reader:
+
+```bash
+sudo install -d -m 755 /usr/local/libexec
+sudo install -m 755 deploy/ipmi/atmux-ipmi-temperatures /usr/local/libexec/
+sudo install -m 755 deploy/ipmi/atmux-ipmi-readonly /usr/local/libexec/
+sudo install -m 644 deploy/systemd/atmux-ipmi-temperatures.service /etc/systemd/system/
+sudo install -m 644 deploy/systemd/atmux-ipmi-temperatures.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now atmux-ipmi-temperatures.timer
+sudo systemctl start atmux-ipmi-temperatures.service
+```
+
+The root oneshot reads only temperature SDRs every thirty seconds and atomically publishes
+`/run/atmux-ipmi/temperatures.txt`. The unprivileged reader rejects old cache contents. Configure:
 
 ```toml
 [ipmi]
 enabled = true
-executable = "/usr/bin/ipmitool"
-sudo = true
+executable = "/usr/local/libexec/atmux-ipmi-readonly"
+sudo = false
 ```
 
-For an unprivileged service user, install a root-owned sudoers rule validated with `visudo -cf`:
+Keep the owner's existing `NoNewPrivileges=true`. This avoids sudo elevation inside the service
+and avoids granting the owner broad access to the IPMI device, which also supports management
+writes. The root service itself has `NoNewPrivileges=true` and a five-second runtime bound;
+its actual IPMI command has a three-second timeout. No remote iDRAC password is required.
+A stopped producer causes probes to disappear within ninety seconds. The regular terminal
+refresh never waits on the BMC. Add Inlet/Exhaust to an existing saved map using Customize layout;
+new suggested maps automatically place them at the front/rear of the schematic.
 
-```sudoers
-ryan ALL=(root) NOPASSWD: /usr/bin/timeout --signal=KILL 3s /usr/bin/ipmitool -I open sdr type Temperature
-```
-
-This grants only that fixed temperature read. Avoid broad IPMI device permissions: the interface
-also supports management writes which atmux does not need. No remote iDRAC password is required.
-Reads run every thirty seconds outside the tmux refresh path; failed readings expire after ninety
-seconds. Add the new Inlet/Exhaust probes to an existing saved layout using Customize layout.
-New suggested layouts automatically position those components at the front/rear of the schematic.
+For separately managed collectors that already have IPMI read access, atmux can invoke an
+absolute `ipmitool` executable directly. Its optional `sudo=true` mode requires an exact sudoers
+rule for `/usr/bin/timeout --signal=KILL 3s /usr/bin/ipmitool -I open sdr type Temperature` and
+cannot elevate under a service with `NoNewPrivileges=true`; prefer the fixed cache producer above.

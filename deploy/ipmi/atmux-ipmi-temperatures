@@ -1,0 +1,10 @@
+#!/bin/sh
+# Root oneshot: publish only temperature SDRs, never management credentials.
+set -eu
+umask 022
+sensor_dir=/run/atmux-ipmi
+temporary="$sensor_dir/temperatures.next"
+trap 'rm -f "$temporary"' EXIT HUP INT TERM
+/usr/bin/timeout --signal=KILL 3s /usr/bin/ipmitool -I open sdr type Temperature > "$temporary"
+chmod 0644 "$temporary"
+mv -f "$temporary" "$sensor_dir/temperatures.txt"
