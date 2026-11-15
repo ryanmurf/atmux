@@ -27,10 +27,12 @@ use sysinfo::{Components, System};
 
 mod disk;
 mod host;
+mod ipmi;
 mod temperature;
 
 pub use disk::DiskVolume;
 pub use host::{CpuDetail, LoadAverage, MemoryDetail, MemorySegment, ProcessGroup};
+pub use ipmi::IpmiConfig;
 
 const GPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 const HARDWARE_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
@@ -424,6 +426,8 @@ impl<'de> Deserialize<'de> for MachineMetrics {
 /// Retains the prior CPU sample and throttles optional hardware utilities.
 #[derive(Debug)]
 pub struct HardwareSampler {
+    ipmi: ipmi::IpmiSampler,
+    ipmi_config: IpmiConfig,
     sampled_at: Option<Instant>,
     cached: MachineMetrics,
     system: System,
@@ -451,6 +455,8 @@ impl Default for HardwareSampler {
         system.refresh_cpu_usage();
         system.refresh_memory();
         Self {
+            ipmi: ipmi::IpmiSampler::default(),
+            ipmi_config: IpmiConfig::default(),
             sampled_at: None,
             cached: MachineMetrics::default(),
             system,
@@ -466,6 +472,13 @@ impl Default for HardwareSampler {
 }
 
 impl HardwareSampler {
+    #[must_use]
+    pub fn with_ipmi(config: IpmiConfig) -> Self {
+        Self {
+            ipmi_config: config,
+            ..Self::default()
+        }
+    }
     /// Samples CPU, memory, temperatures, disks, and safely available GPU
     /// telemetry.
     #[must_use]
@@ -492,6 +505,8 @@ impl HardwareSampler {
             .unwrap_or_else(|| self.component_temperatures());
         #[cfg(not(target_os = "linux"))]
         let temperatures = self.component_temperatures();
+        let mut temperatures = temperatures;
+        temperatures.extend(self.ipmi.sample(&self.ipmi_config));
         let host = self.host.sample(&mut self.system);
         let metrics = MachineMetrics {
             cpu_percent: finite_percent(self.system.global_cpu_usage()),
@@ -1736,7 +1751,10 @@ mod tests {
         for _ in 0..100 {
             let metrics = sampler.sample();
             assert_eq!(metrics.cpu_percent, Some(42));
-            assert_eq!(metrics.temperatures[0].celsius.to_bits(), 47.0_f32.to_bits());
+            assert_eq!(
+                metrics.temperatures[0].celsius.to_bits(),
+                47.0_f32.to_bits()
+            );
         }
         assert!(sampler.gpu_sampled_at.is_none());
         assert_eq!(sampler.sampled_at, Some(at));

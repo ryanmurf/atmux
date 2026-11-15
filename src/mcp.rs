@@ -768,6 +768,7 @@ mod tests {
             choice: None,
         };
         let machine = |id: &str, kind, online| MachineSummary {
+            kubernetes: false,
             id: id.to_owned(),
             label: id.to_owned(),
             kind,

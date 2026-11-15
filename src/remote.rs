@@ -1143,6 +1143,13 @@ async fn watch_stream(
                     .with_context(|| format!("machine {} sent an invalid snapshot", machine.id))?;
                 mirror.snapshot(&machine.id, &overview);
                 control.apply_machine_sessions(&machine.id, mirror.sessions(), overview.health);
+                if let Some(home) = overview
+                    .machines
+                    .iter()
+                    .find(|m| m.kind == MachineKind::Local)
+                {
+                    control.set_machine_kubernetes(&machine.id, home.kubernetes);
+                }
                 if let Some(metrics) = local_metrics(&overview.machines) {
                     control.set_machine_metrics(&machine.id, metrics);
                 }
@@ -1164,6 +1171,9 @@ async fn watch_stream(
                     );
                 }
                 control.apply_machine_sessions(&machine.id, mirror.sessions(), patch.health);
+                if let Some(home) = patch.machines.iter().find(|m| m.kind == MachineKind::Local) {
+                    control.set_machine_kubernetes(&machine.id, home.kubernetes);
+                }
                 if let Some(metrics) = local_metrics(&patch.machines) {
                     control.set_machine_metrics(&machine.id, metrics);
                 }
@@ -1408,6 +1418,7 @@ mod tests {
 
     fn machine_summary(id: &str, kind: MachineKind) -> MachineSummary {
         MachineSummary {
+            kubernetes: false,
             id: id.to_owned(),
             label: id.to_owned(),
             kind,

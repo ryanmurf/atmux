@@ -7940,6 +7940,7 @@ function initialize() {
 
     const selected = state.sessions.get(state.selected);
     const selectedMachine = state.machines.find((machine) => machine.id === state.selectedMachine) || null;
+    kubernetesView?.show(selectedMachine && !selected && !state.pulseOpen && !state.historyOpen && state.machineScreens.get(selectedMachine.id) === "kubernetes" && selectedMachine.kubernetes ? selectedMachine : null);
     $("welcome").hidden = Boolean(selected || selectedMachine || state.pulseOpen || state.historyOpen);
     $("machine-view").hidden = !selectedMachine || Boolean(selected);
     if ($("machine-view").hidden && state.machineTip) hideMachineTip();
@@ -8305,14 +8306,19 @@ function initialize() {
     offline.hidden = machine.online !== false;
     offline.textContent = machine.health || "This machine is offline.";
     const thermal = state.machineScreens.get(machine.id) === "thermal";
-    $("machine-overview").hidden = thermal;
+    const kubernetes = state.machineScreens.get(machine.id) === "kubernetes" && machine.kubernetes;
+    $("machine-kubernetes-tab").hidden = !machine.kubernetes;
+    $("machine-kubernetes-tab").setAttribute("aria-pressed", String(Boolean(kubernetes)));
+    $("machine-kubernetes").hidden = !kubernetes;
+    $("machine-overview").hidden = thermal || kubernetes;
     $("machine-thermal").hidden = !thermal;
-    $("machine-overview-tab").setAttribute("aria-pressed", String(!thermal));
+    $("machine-overview-tab").setAttribute("aria-pressed", String(!thermal && !kubernetes));
     $("machine-thermal-tab").setAttribute("aria-pressed", String(thermal));
     if (thermal && thermalView) {
       thermalView.update(machine);
       return;
     }
+    if (kubernetes) return;
     const metrics = machine.metrics || {};
     const panels = document.createElement("div");
     panels.className = "machine-panels";
@@ -8980,6 +8986,7 @@ function initialize() {
   }
 
   const thermalView = window.AtmuxThermal?.create($("machine-thermal"), request);
+  const kubernetesView = window.AtmuxKubernetes?.create($("machine-kubernetes"), request);
   $("temperature-unit").value = window.AtmuxThermal?.getTemperatureUnit() || "f";
   $("temperature-unit").addEventListener("change", () => window.AtmuxThermal?.setTemperatureUnit($("temperature-unit").value));
   window.addEventListener("atmux-temperature-unit", () => {
@@ -8987,7 +8994,7 @@ function initialize() {
     render();
   });
   $("machine-thermal-tab").disabled = !thermalView;
-  for (const [id, screen] of [["machine-overview-tab", "overview"], ["machine-thermal-tab", "thermal"]]) {
+  for (const [id, screen] of [["machine-overview-tab", "overview"], ["machine-thermal-tab", "thermal"], ["machine-kubernetes-tab", "kubernetes"]]) {
     $(id).addEventListener("click", () => {
       if (!state.selectedMachine) return;
       state.machineScreens.set(state.selectedMachine, screen);

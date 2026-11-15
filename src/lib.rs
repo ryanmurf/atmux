@@ -50,3 +50,4 @@ pub mod llm;
 mod platform_http;
 
 pub mod intake;
+pub mod kubernetes;

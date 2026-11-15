@@ -8,7 +8,9 @@
   <link rel="icon" type="image/jpeg" href="/atmux-logo.jpg">
   <link rel="apple-touch-icon" href="/atmux-logo.jpg">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/kubernetes.css">
   <script src="/thermal.js" defer></script>
+  <script src="/kubernetes.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/work.js" defer></script>
 </head>
@@ -77,6 +79,7 @@
         <nav class="machine-tabs" aria-label="Machine screens">
           <button id="machine-overview-tab" type="button" class="subtle" aria-pressed="true" aria-controls="machine-overview">Overview</button>
           <button id="machine-thermal-tab" type="button" class="subtle" aria-pressed="false" aria-controls="machine-thermal">Temperatures</button>
+          <button id="machine-kubernetes-tab" type="button" class="subtle" aria-pressed="false" aria-controls="machine-kubernetes" hidden>Kubernetes</button>
         </nav>
         <div id="machine-overview">
           <section id="machine-software" class="software-card" aria-label="Machine software updates"></section>
@@ -84,6 +87,7 @@
           <div id="machine-metrics" class="machine-dashboard" aria-label="Machine resource metrics"></div>
         </div>
         <section id="machine-thermal" class="thermal-screen" aria-label="Machine temperatures" hidden></section>
+        <section id="machine-kubernetes" class="kube-screen" aria-label="Kubernetes workloads" hidden></section>
       </section>
 
       <section id="history-view" class="session-history-view" aria-labelledby="history-heading" hidden>

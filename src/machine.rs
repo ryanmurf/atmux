@@ -395,6 +395,9 @@ pub enum MachineKind {
 /// Browser and MCP view of one federated machine. Contains no credentials.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MachineSummary {
+    /// This owner is explicitly configured for Kubernetes inspection.
+    #[serde(default)]
+    pub kubernetes: bool,
     pub id: String,
     pub label: String,
     pub kind: MachineKind,
@@ -562,6 +565,7 @@ mod tests {
     #[test]
     fn machine_summaries_never_serialize_credentials() {
         let summary = MachineSummary {
+            kubernetes: false,
             id: "gpu-box".to_owned(),
             label: "GPU box".to_owned(),
             kind: MachineKind::Remote,

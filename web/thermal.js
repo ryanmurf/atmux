@@ -66,6 +66,7 @@
     const placements = new Map([
       ["CPU 1", [64, 52]], ["CPU 2", [28, 52]],
       ["Chipset", [30, 74]], ["Network adapters", [65, 84]],
+      ["Inlet", [50, 10]], ["Exhaust", [50, 94]],
     ]);
     const components = new Map();
     for (const probe of readings(machine.metrics?.temperatures)) {

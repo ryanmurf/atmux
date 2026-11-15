@@ -925,12 +925,19 @@ fn routes(state: WebState) -> Router {
         .route("/app.css", get(css))
         .route("/app.js", get(js))
         .route("/thermal.js", get(thermal_js))
+        .route("/kubernetes.js", get(kubernetes_js))
+        .route("/kubernetes.css", get(kubernetes_css))
         .route("/work.js", get(work_js))
         .route("/atmux-logo.jpg", get(logo))
         .route("/api/v1/health", get(health))
         .route("/api/v1/work", get(intake_work))
         .route("/api/v1/launch-repository", get(launch_repository))
         .route("/api/v1/machines", get(machines))
+        .route("/api/v1/machines/{id}/kubernetes", get(kubernetes))
+        .route(
+            "/api/v1/machines/{id}/kubernetes/logs",
+            get(kubernetes_logs),
+        )
         .route(
             "/api/v1/machines/{id}/thermal-layout",
             get(thermal_layout).post(save_thermal_layout),
@@ -1154,6 +1161,20 @@ async fn thermal_js() -> Response {
     static_asset(
         include_str!("../web/thermal.js"),
         "text/javascript; charset=utf-8",
+    )
+}
+
+async fn kubernetes_js() -> Response {
+    static_asset(
+        include_str!("../web/kubernetes.js"),
+        "text/javascript; charset=utf-8",
+    )
+}
+
+async fn kubernetes_css() -> Response {
+    static_asset(
+        include_str!("../web/kubernetes.css"),
+        "text/css; charset=utf-8",
     )
 }
 
@@ -1557,6 +1578,31 @@ async fn restart_status(
     state
         .control
         .restart_status(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn kubernetes(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::kubernetes::KubernetesSnapshot>, ApiError> {
+    state
+        .control
+        .kubernetes(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::from_control(&error))
+}
+
+async fn kubernetes_logs(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    Query(query): Query<crate::kubernetes::LogQuery>,
+) -> Result<Json<crate::kubernetes::PodLog>, ApiError> {
+    state
+        .control
+        .kubernetes_logs(&id, query)
         .await
         .map(Json)
         .map_err(|error| ApiError::from_control(&error))

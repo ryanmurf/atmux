@@ -3,6 +3,20 @@
 Status: deployed to the coordinator, R440 and Midnight 2026-11-11; Linux/macOS live checks passed.
 Independent reviews remain pending, so this record stays active.
 
+## Chassis probes follow-up (2026-11-15)
+
+Ryan's screenshot exposed a collection gap: hwmon has no inlet/exhaust temperature on R440.
+Confirmed with a live, local read of `ipmitool -I open sdr type Temperature`: inlet 23°C (73.4°F),
+exhaust 39°C (102.2°F), plus two BMC processor sensors; disabled GPU probe is not a reading.
+This was absent from the original collector, rather than lost by the saved map.
+
+Added opt-in `[ipmi]` collection with stable BMC sensor numbers, independent thirty-second
+background reads, a four-second helper bound (three-second privileged timeout), and a ninety-second
+expiry. The tmux refresh path never waits for the BMC. No remote iDRAC credentials or management
+writes. Suggested maps place inlet at the front and exhaust at the rear; existing maps preserve
+operator edits until explicitly updated. Setup and the narrow sudoers rule are in `docs/new-machine.md`.
+Verification and deployment evidence will be recorded after the focused checks.
+
 ## Request and behavior
 
 Give R440 a visual temperature screen with labeled probe locations. Bundle probes in the same

@@ -393,3 +393,48 @@ sessions automatically when the node comes back (`restore_machines` on the coord
   `agent_conversation`, `agent_summary`, `agent_send`, `agent_launch`, `sessions_search`,
   `session_resume`, …). It sits behind Google login at atmux.murphytek.com, so agents normally use
   Tron's node, which federates Midnight and Max, or are driven through the herodevs channels.
+
+## 11. Optional Kubernetes computer screen
+
+On a computer that runs Kubernetes, add to its owner config:
+
+```toml
+[kubernetes]
+enabled = true
+command = ["/snap/bin/microk8s", "kubectl"] # or an absolute kubectl executable
+node_name = "tron"                         # actual Kubernetes node name
+# context = "microk8s"                     # otherwise use the configured current context
+```
+
+Use the service user's existing Kubernetes credentials, ideally a dedicated read-only kubeconfig.
+Required permissions: list pods across namespaces, get individual pods, and get pods/log.
+List pods.metrics.k8s.io for optional per-container CPU/memory. The page uses namespaces from
+the pods on this node; it does not need permission to read Secrets or list Namespace resources.
+The computer tab appears after the owner and coordinator run this version. Reads happen only
+while the tab is open and visible, sharing one cached read per owner every fifteen seconds.
+Pod stats are Kubernetes workload metrics, separate from the Overview's host CPU and memory.
+
+## 12. Optional server BMC temperature probes
+
+The normal Linux collector reads hwmon. Server chassis inlet/exhaust sensors may instead be
+available through the local IPMI device. On Linux with `/dev/ipmi0`, install `ipmitool`, then
+enable the bounded background collector in the owner's config:
+
+```toml
+[ipmi]
+enabled = true
+executable = "/usr/bin/ipmitool"
+sudo = true
+```
+
+For an unprivileged service user, install a root-owned sudoers rule validated with `visudo -cf`:
+
+```sudoers
+ryan ALL=(root) NOPASSWD: /usr/bin/timeout --signal=KILL 3s /usr/bin/ipmitool -I open sdr type Temperature
+```
+
+This grants only that fixed temperature read. Avoid broad IPMI device permissions: the interface
+also supports management writes which atmux does not need. No remote iDRAC password is required.
+Reads run every thirty seconds outside the tmux refresh path; failed readings expire after ninety
+seconds. Add the new Inlet/Exhaust probes to an existing saved layout using Customize layout.
+New suggested layouts automatically position those components at the front/rear of the schematic.

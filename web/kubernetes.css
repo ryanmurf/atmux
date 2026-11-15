@@ -1,0 +1,83 @@
+.kube-screen { min-width: 0; padding-top: 20px; }
+.kube-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.kube-header h2 { margin: 0; font-size: 22px; letter-spacing: -.3px; }
+.kube-header p { margin: 6px 0 0; }
+.kube-timing { margin-left: auto; font-variant-numeric: tabular-nums; }
+.kube-notice { padding: 12px 14px; border-left: 3px solid var(--muted); background: var(--panel); color: var(--muted); line-height: 1.5; }
+.kube-notice[data-stale="true"] { border-color: var(--amber); color: var(--amber); }
+.kube-health { display: block; width: 100%; text-align: left; padding: 15px 0; margin: 8px 0 14px; color: var(--green); background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 15px; }
+.kube-health[data-level="warning"] { color: var(--amber); }
+.kube-health[aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
+.kube-workspace { display: grid; grid-template-columns: minmax(150px, 200px) minmax(0, 1fr); gap: 22px; }
+.kube-namespaces h3 { font-size: 13px; color: var(--muted); font-weight: 500; margin: 0 10px 12px; }
+.kube-namespace { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; width: 100%; border: 1px solid transparent; border-radius: 6px; padding: 10px; background: transparent; text-align: left; }
+.kube-namespace[aria-pressed="true"] { background: var(--panel-2); border-color: var(--line); }
+.kube-namespace-name { overflow-wrap: anywhere; font-size: 13px; }
+.kube-namespace-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.kube-readiness { grid-column: 1 / -1; height: 3px; background: rgba(241,190,91,.3); overflow: hidden; border-radius: 2px; }
+.kube-readiness > span { display: block; height: 100%; background: var(--green); }
+.kube-content { min-width: 0; }
+.kube-tools { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.kube-tools input { min-width: 0; flex: 1; max-width: 480px; font-size: 14px; }
+.kube-tools > span { white-space: nowrap; font-size: 12px; }
+.kube-pods { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; table-layout: fixed; }
+.kube-pods th { text-align: left; font-weight: 500; font-size: 11px; color: var(--muted); padding: 0 6px 10px; }
+.kube-pods td { padding: 12px 6px; border-top: 1px solid var(--line-soft); vertical-align: top; overflow-wrap: anywhere; }
+.kube-pods th:first-child { width: 36%; }
+.kube-pods th:nth-child(2) { width: 19%; }
+.kube-pods th:nth-child(3) { width: 8%; }
+.kube-pods th:nth-child(4) { width: 9%; }
+.kube-pods th:nth-child(5) { width: 8%; }
+.kube-pods th:nth-child(6) { width: 13%; }
+.kube-pods th:nth-child(7) { width: 7%; }
+.kube-pods tr[data-issue="true"] td:nth-child(2) { color: var(--amber); }
+.kube-pods tr[data-selected="true"] { background: var(--panel-2); }
+.kube-pods .kube-inspector-row > td { border: 0; padding: 0; }
+.kube-inspector-row .kube-detail { margin: 6px 0 18px; }
+.kube-pod-name { padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.kube-pod-name:hover, .kube-pod-name[aria-expanded="true"] { color: var(--cyan); }
+.kube-pod-secondary { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 4px; overflow-wrap: anywhere; }
+.kube-empty { padding: 28px 12px; color: var(--muted); line-height: 1.6; max-width: 65ch; }
+.kube-detail { margin-top: 18px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.kube-detail-head { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
+.kube-detail h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.kube-detail h4 { margin: 0; font-size: 14px; }
+.kube-detail-head button { flex: 0 0 auto; font-size: 12px; }
+.kube-containers { display: grid; gap: 18px; margin-top: 18px; }
+.kube-container { border-top: 1px solid var(--line); padding-top: 16px; min-width: 0; }
+.kube-image { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.kube-container-stats { font-size: 13px; font-variant-numeric: tabular-nums; }
+.kube-reason { color: var(--amber); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+.kube-log-actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.kube-log-actions button { font-size: 12px; }
+.kube-logs { max-height: 300px; overflow: auto; max-width: 100%; background: var(--inset); padding: 12px; border-radius: 4px; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kube-namespace-select { display: none; }
+@media (max-width: 1000px) {
+  .kube-workspace { grid-template-columns: minmax(0, 1fr); }
+  .kube-namespaces { display: none; }
+  .kube-namespace-select { display: block; width: 100%; margin-bottom: 16px; }
+}
+@media (max-width: 600px) {
+  .machine-tabs { flex-wrap: wrap; }
+  .kube-header h2 { font-size: 20px; }
+  .kube-header > div { width: 100%; }
+  .kube-timing { margin-left: 0; margin-right: auto; font-size: 12px; }
+  .kube-health { font-size: 13px; line-height: 1.6; }
+  .kube-pods, .kube-pods tbody, .kube-pods tr { display: block; }
+  .kube-pods thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .kube-pods tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border-top: 1px solid var(--line); padding: 14px 4px; }
+  .kube-pods .kube-inspector-row { display: block; border: 0; padding: 0; }
+  .kube-pods td { display: block; border: 0; padding: 0; font-size: 12px; }
+  .kube-pods td:first-child { grid-column: 1 / -1; }
+  .kube-pods td:not(:first-child)::before { display: block; color: var(--muted); font-size: 10px; margin-bottom: 3px; }
+  .kube-pods td:nth-child(2)::before { content: "Status"; }
+  .kube-pods td:nth-child(3)::before { content: "Ready"; }
+  .kube-pods td:nth-child(4)::before { content: "Restarts"; }
+  .kube-pods td:nth-child(5)::before { content: "CPU"; }
+  .kube-pods td:nth-child(6)::before { content: "Memory"; }
+  .kube-pods td:nth-child(7)::before { content: "Age"; }
+  .kube-pod-name { font-size: 14px; }
+  .kube-detail { padding: 14px; }
+  .kube-tools { flex-wrap: wrap; }
+  .kube-tools input { width: 100%; flex-basis: 100%; }
+}

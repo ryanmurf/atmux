@@ -669,6 +669,7 @@ pub struct LaunchDirectoryActionResult {
 
 #[derive(Clone, Debug, Default)]
 struct RemoteState {
+    kubernetes: bool,
     sessions: Vec<SessionSummary>,
     online: bool,
     health: Option<String>,
@@ -861,6 +862,7 @@ enum ResumeLeaseAcquireError {
 
 #[derive(Debug)]
 struct Inner {
+    kubernetes: crate::kubernetes::KubernetesReader,
     events: Option<Arc<crate::events::EventService>>,
     config: Config,
     #[cfg(test)]
@@ -1101,6 +1103,8 @@ impl ControlPlane {
         }
         config.validate_federation()?;
         config.validate_auto_compact()?;
+        config.kubernetes.validate()?;
+        config.ipmi.validate()?;
         config.maintenance.validate()?;
         let machines = remote_machine_handles(&config)?;
         let remotes = machines
@@ -1126,8 +1130,10 @@ impl ControlPlane {
         let coordinator =
             config.node.coordinator_only || !config.machines.is_empty() || config.discovery.enabled;
         let (events, registry, registry_peer_token) = open_node_stores(&config, coordinator)?;
+        let hardware = HardwareSampler::with_ipmi(config.ipmi.clone());
         let control = Self {
             inner: Arc::new(Inner {
+                kubernetes: crate::kubernetes::KubernetesReader::default(),
                 #[cfg(test)]
                 registry_test_socket: Mutex::new(None),
                 events,
@@ -1150,7 +1156,7 @@ impl ControlPlane {
                     remotes,
                     machine_revisions: BTreeMap::new(),
                 }),
-                hardware: std::sync::Mutex::new(HardwareSampler::default()),
+                hardware: std::sync::Mutex::new(hardware),
                 outputs: RwLock::new(HashMap::new()),
                 fetches: RwLock::new(HashMap::new()),
                 prompt_locks: Mutex::new(HashMap::new()),
@@ -1199,6 +1205,72 @@ impl ControlPlane {
         crate::supervisor::start(self.clone(), &self.inner.config, coordinator)?;
         self.spawn_restore_reconciler();
         Ok(())
+    }
+
+    /// Reads a bounded, cached Kubernetes projection on the owning machine.
+    /// # Errors
+    /// Rejects unknown/offline machines and coordinator-only local ownership.
+    pub async fn kubernetes(&self, machine: &str) -> Result<crate::kubernetes::KubernetesSnapshot> {
+        if machine == self.inner.local_id {
+            self.ensure_local_owner_enabled()?;
+            return self
+                .inner
+                .kubernetes
+                .snapshot(
+                    self.inner.config.kubernetes.clone(),
+                    self.inner.local_id.clone(),
+                )
+                .await;
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        remote
+            .get_json(&format!(
+                "/api/v1/machines/{}/kubernetes",
+                encode_segment(machine)
+            ))
+            .await
+            .map_err(|error| upstream(&error))
+    }
+
+    /// Reads only the recent logs for a freshly verified pod on this node.
+    /// # Errors
+    /// Rejects invalid identifiers, changed pods and unavailable owners.
+    pub async fn kubernetes_logs(
+        &self,
+        machine: &str,
+        query: crate::kubernetes::LogQuery,
+    ) -> Result<crate::kubernetes::PodLog> {
+        query
+            .validate()
+            .map_err(|error| bad_request(error.to_string()))?;
+        if machine == self.inner.local_id {
+            self.ensure_local_owner_enabled()?;
+            return self
+                .inner
+                .kubernetes
+                .logs(
+                    self.inner.config.kubernetes.clone(),
+                    self.inner.local_id.clone(),
+                    query,
+                )
+                .await;
+        }
+        let remote = self.remote_machine(machine)?;
+        self.ensure_online(&remote.id)?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("namespace", &query.namespace)
+            .append_pair("pod", &query.pod)
+            .append_pair("container", &query.container)
+            .append_pair("uid", &query.uid)
+            .finish();
+        remote
+            .get_json(&format!(
+                "/api/v1/machines/{}/kubernetes/logs?{query}",
+                encode_segment(machine)
+            ))
+            .await
+            .map_err(|error| remote_mutation_error(&error))
     }
 
     /// Reads the thermal layout from its owning machine.
@@ -1431,6 +1503,7 @@ impl ControlPlane {
             summaries.insert(
                 0,
                 MachineSummary {
+                    kubernetes: false,
                     id: local_id.clone(),
                     label: local_label,
                     kind: MachineKind::Local,
@@ -1624,6 +1697,7 @@ impl ControlPlane {
             summaries.insert(
                 0,
                 MachineSummary {
+                    kubernetes: false,
                     id: local_id.clone(),
                     label: local_label,
                     kind: MachineKind::Local,
@@ -1998,6 +2072,17 @@ impl ControlPlane {
         };
         if remote.metrics != metrics {
             remote.metrics = metrics;
+            let revision = state.bump(machine);
+            self.inner.revisions.send_replace(revision);
+        }
+    }
+
+    pub(crate) fn set_machine_kubernetes(&self, machine: &str, enabled: bool) {
+        let mut state = self.write_state();
+        if let Some(remote) = state.remotes.get_mut(machine)
+            && remote.kubernetes != enabled
+        {
+            remote.kubernetes = enabled;
             let revision = state.bump(machine);
             self.inner.revisions.send_replace(revision);
         }
@@ -2676,6 +2761,7 @@ impl ControlPlane {
                 )
             }));
             machines.push(MachineSummary {
+                kubernetes: self.inner.config.kubernetes.enabled,
                 id: self.inner.local_id.clone(),
                 label: self.inner.local_label.clone(),
                 kind: MachineKind::Local,
@@ -2693,6 +2779,7 @@ impl ControlPlane {
                 .map(|remote| remote.sessions.clone())
                 .unwrap_or_default();
             machines.push(MachineSummary {
+                kubernetes: remote.is_some_and(|remote| remote.kubernetes),
                 id: machine.id.clone(),
                 label: machine.label.clone(),
                 kind: MachineKind::Remote,
@@ -8379,6 +8466,7 @@ pub(crate) fn test_control_with_config(machines: &[&str], config: Config) -> Con
     let (revisions, _) = watch::channel(0);
     let control = ControlPlane {
         inner: Arc::new(Inner {
+            kubernetes: crate::kubernetes::KubernetesReader::default(),
             registry_test_socket: Mutex::new(None),
             events,
             config,

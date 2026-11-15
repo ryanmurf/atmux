@@ -76,6 +76,21 @@ CLAUDE_CONFIG_DIR = "~/.claude"
 working_markers = []
 waiting_markers = []
 
+# Read-only Kubernetes workloads on this computer. Uses the service account's
+# existing kubeconfig; never send credentials to the browser. Off by default.
+[kubernetes]
+enabled = false
+# command = ["/snap/bin/microk8s", "kubectl"]
+# node_name = "tron" # Kubernetes node name; defaults to [node].id
+# context = "microk8s"
+
+# Optional local BMC temperature sensors (server inlet/exhaust, etc.). Linux
+# requires ipmitool and access to /dev/ipmi0. Reads are bounded and run every 30s.
+[ipmi]
+enabled = false
+# executable = "/usr/bin/ipmitool"
+# sudo = true # exact sudoers command documented in docs/new-machine.md
+
 # Owner-local, native-log-driven context compaction. atmux never estimates
 # tokens from terminal output and never compacts a working or remote pane.
 [auto_compact]
@@ -234,6 +249,10 @@ receive = false
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
+    #[serde(default)]
+    pub ipmi: crate::metrics::IpmiConfig,
+    #[serde(default)]
+    pub kubernetes: crate::kubernetes::KubernetesConfig,
     #[serde(default)]
     pub general: GeneralConfig,
     #[serde(default)]
@@ -716,6 +735,14 @@ impl Config {
         let mut config: Self = toml::from_str(&source)
             .with_context(|| format!("failed to parse {}", path.display()))?;
         config.normalize();
+        config
+            .ipmi
+            .validate()
+            .with_context(|| format!("invalid IPMI configuration in {}", path.display()))?;
+        config
+            .kubernetes
+            .validate()
+            .with_context(|| format!("invalid Kubernetes configuration in {}", path.display()))?;
         config.validate_coordinator_only().with_context(|| {
             format!(
                 "invalid coordinator-only configuration in {}",
