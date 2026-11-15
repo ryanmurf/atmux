@@ -18,6 +18,19 @@ to a read-only cache and the unprivileged atmux collector reads only fresh cache
 operator edits until explicitly updated. Setup and the optional direct-collector sudoers rule are in `docs/new-machine.md`.
 Verification and deployment evidence will be recorded after the focused checks.
 
+Follow-up deployed 2026-11-15: R440 now reports 47 probes, with Inlet and Exhaust added as two
+new map components (six total), preserving the existing four groups and probe aliases. Eight
+additional NVMe/BMC probes remain visible as unassigned. Live browser checks confirmed both
+chassis markers in Fahrenheit, 47 reporting probes, and zero page errors; one live reading was
+75.2°F inlet / 102.2°F exhaust. Values remain live rather than hard-coded.
+
+Collector core is source `c20b29d` (artifact hash in `machine-kubernetes.md`); fixed root/cache
+helpers and units are committed in `8368fb0`. Installed helper/unit hashes match source.
+`systemd-analyze verify`, successful live root reads and a simulated expired-cache read passed.
+Both root reader and existing atmux service retain `NoNewPrivileges=true`; timer is enabled at
+boot. Root-owned cache directory/file are0755/0644, helpers0755; the owner receives temperature
+text only. R440's minute sample remained26.64MiB RSS, zero memory/descriptor growth,86 FDs.
+
 ## Request and behavior
 
 Give R440 a visual temperature screen with labeled probe locations. Bundle probes in the same

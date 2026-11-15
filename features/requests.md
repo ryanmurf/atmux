@@ -7,7 +7,7 @@ implementation record. Status is governed by the gates in [README.md](README.md)
 
 | Request | Feature record | Status |
 | --- | --- | --- |
-| Add a Kubernetes screen to the computer view for namespaces, pods and workload stats without repeating node metrics | `machine-kubernetes.md` | Implementation active |
+| Add a Kubernetes screen to the computer view for namespaces, pods and workload stats without repeating node metrics | `machine-kubernetes.md` | Deployed to Tron, R440, Clue and coordinator; native/live/browser checks passed; reviews pending |
 | Install and run atmux from `/home/ryan` on Max | `completed/mac-and-max-runtime.md` | Completed |
 | Make the Mac runtime work and test natively on Midnight and Max | `completed/mac-and-max-runtime.md` | Completed |
 | Restore Max as a persistent user service without a visible service tmux session | `max-persistent-service.md` | Runtime restored; review pending |
