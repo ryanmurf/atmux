@@ -11048,7 +11048,7 @@ function initialize() {
     } catch (error) {
       restoreComposerSubmission(composerSubmission);
       state.composerNotices.set(targetIdentityKey, error.message);
-      toast(error.message);
+      if (!error.deliveryUnconfirmed) toast(error.message);
     }
     finally {
       state.composerSending = false;

@@ -105,6 +105,7 @@ test("mobile restores Send and streams without reload; transient menu loss keeps
     assert.equal(deliveries.length, 1, "uncertain delivery is never retried");
     assert.equal(await evaluate("document.getElementById('message').value"), "uncertain send");
     assert.match(await evaluate("document.getElementById('composer-status').textContent"), /could not be confirmed/);
+    assert.equal(await evaluate("document.getElementById('composer-status').getBoundingClientRect().bottom<=document.getElementById('message').getBoundingClientRect().top"), true, "delivery warning stays above the field so Send remains adjacent to it");
     await evaluate("document.getElementById('message').value='newer draft';document.getElementById('message').dispatchEvent(new Event('input'))");
     for (const response of held.splice(0)) response.writeHead(204).end();
     await new Promise((resolve) => setTimeout(resolve, 100));
