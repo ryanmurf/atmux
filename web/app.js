@@ -323,6 +323,88 @@ function paneSpecialKeyTarget(delivery) {
 const MAX_CHOICE_OPTIONS = 24;
 const CHOICE_ID_PATTERN = /^[a-f0-9]{16}$/;
 
+// A terminal capture can land between the erase and draw of an open menu.
+// Keep its presentation briefly, but never use a retained menu to send keys.
+function createChoicePresentation({ onChange, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, graceMs = 2000 }) {
+  const entries = new Map();
+  let timer = null;
+  function expire() {
+    timer = null;
+    const time = now();
+    for (const [id, entry] of entries) {
+      if (entry.missingAt !== null && time - entry.missingAt >= graceMs) entries.delete(id);
+    }
+    schedule();
+    onChange();
+  }
+  function schedule() {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    const deadlines = [...entries.values()].filter((entry) => entry.missingAt !== null).map((entry) => entry.missingAt + graceMs);
+    if (deadlines.length) timer = setTimer(expire, Math.max(0, Math.min(...deadlines) - now()));
+  }
+  return {
+    update(sessions) {
+      for (const id of entries.keys()) if (!sessions.has(id)) entries.delete(id);
+      for (const [id, session] of sessions) {
+        const identity = composerDraftIdentity(session)?.key;
+        const view = pendingChoiceView(session);
+        const previous = entries.get(id);
+        if (view) entries.set(id, { identity, view, missingAt: null });
+        else if (previous && previous.identity === identity) previous.missingAt ??= now();
+        else entries.delete(id);
+      }
+      // Expire by wall clock too: mobile browsers suspend timers in background.
+      for (const [id, entry] of entries) if (entry.missingAt !== null && now() - entry.missingAt >= graceMs) entries.delete(id);
+      schedule();
+    },
+    read(session) {
+      const entry = entries.get(session?.id);
+      return entry && entry.identity === composerDraftIdentity(session)?.key
+        && (entry.missingAt === null || now() - entry.missingAt < graceMs)
+        ? { view: entry.view, pending: entry.missingAt !== null } : null;
+    },
+  };
+}
+
+// Bound the entire response (including its body), even if aborting a stranded
+// fetch doesn't settle it. A timeout means delivery is unknown, not rejected.
+function createRequestRecovery({ now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  const pending = new Set();
+  return {
+    async run(operation, timeoutMs = 30_000) {
+      const controller = new AbortController();
+      let timer;
+      let rejectDeadline;
+      const deadline = new Promise((_, reject) => { rejectDeadline = reject; });
+      const expire = () => {
+        const error = new Error("Delivery could not be confirmed. Check the conversation before sending again. Your draft was kept.");
+        error.deliveryUnconfirmed = true;
+        rejectDeadline(error);
+        controller.abort();
+      };
+      const entry = { expiresAt: now() + timeoutMs, expire };
+      pending.add(entry);
+      timer = setTimer(expire, timeoutMs);
+      try {
+        return await Promise.race([Promise.resolve().then(() => operation(controller.signal)), deadline]);
+      } catch (error) {
+        if (!error.status) {
+          error.deliveryUnconfirmed = true;
+          error.message = "Delivery could not be confirmed. Check the conversation before sending again. Your draft was kept.";
+        }
+        throw error;
+      } finally {
+        pending.delete(entry);
+        clearTimer(timer);
+      }
+    },
+    resume() {
+      for (const entry of pending) if (now() >= entry.expiresAt) entry.expire();
+    },
+  };
+}
+
 /// The menu an agent is holding open, checked and shaped for the card. The
 /// owner reads it off the pane, so every string is agent output and is only
 /// ever set as text.
@@ -4514,6 +4596,8 @@ if (typeof module !== "undefined" && module.exports) {
     paneOutputMatchesSession,
     overviewConnectionPresentation,
     createOverviewStream,
+    createChoicePresentation,
+    createRequestRecovery,
     selectedAgentUrl,
     copySelectedAgentLink,
     agentSearchShortcut,
@@ -4966,6 +5050,7 @@ function initialize() {
     composerDraftTombstones: storedComposerDraftState.tombstones,
     optimisticComposerClears: new Map(),
     composerSending: false,
+    composerNotices: new Map(),
     specialKeySending: null,
     specialKeyQueue: [],
     specialKeyStatuses: new Map(),
@@ -5222,6 +5307,9 @@ function initialize() {
       const currentIdentity = composerDraftIdentity(current);
       if (!currentIdentity || currentIdentity.key !== previousIdentity?.key) {
         draftsChanged = forgetComposerDraft(previousIdentity, true, false) || draftsChanged;
+        state.composerNotices.delete(previousIdentity?.key);
+        state.choiceNotes.delete(id);
+        if (state.choiceText?.paneId === id) state.choiceText = null;
       }
     }
     if (Array.isArray(data.sessions)) {
@@ -5231,6 +5319,7 @@ function initialize() {
     }
     if (draftsChanged) saveComposerDraftStorage(true);
     state.sessions = result.sessions;
+    choicePresentation.update(state.sessions);
     state.revision = result.revision;
     if (Array.isArray(data.machines) && data.machines.length) state.machines = data.machines;
     bindComposerDraftToSelection();
@@ -8035,6 +8124,9 @@ function initialize() {
     $("message").disabled = !controllable || resuming;
     $("send").disabled = !controllable || state.composerSending || resuming
       || (state.attachments.length > 0 && !attachmentsMatchCurrentSelection());
+    const composerNotice = state.composerNotices.get(composerDraftIdentity(selected)?.key) || "";
+    $("composer-status").textContent = composerNotice;
+    $("composer-status").hidden = !composerNotice;
     const notice = paneNotice(machine, state.paneError, Date.now());
     const offline = $("agent-offline");
     offline.hidden = !notice;
@@ -9003,18 +9095,26 @@ function initialize() {
     });
   }
 
+  const requestRecovery = createRequestRecovery();
+  const choicePresentation = createChoicePresentation({ onChange: () => render() });
+
   async function request(url, options = {}) {
-    const response = await fetch(url, {
-      ...options,
-      headers: options.body ? { "Content-Type": "application/json", ...(options.headers || {}) } : options.headers,
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      const error = new Error(data.error || `${response.status} ${response.statusText}`);
-      error.status = response.status;
-      throw error;
-    }
-    return response.status === 204 ? null : response.json();
+    const { timeoutMs, ...fetchOptions } = options;
+    const perform = async (signal = fetchOptions.signal) => {
+      const response = await fetch(url, {
+        ...fetchOptions,
+        signal,
+        headers: options.body ? { "Content-Type": "application/json", ...(options.headers || {}) } : options.headers,
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const error = new Error(data.error || `${response.status} ${response.statusText}`);
+        error.status = response.status;
+        throw error;
+      }
+      return response.status === 204 ? null : response.json();
+    };
+    return timeoutMs ? requestRecovery.run(perform, timeoutMs) : perform();
   }
 
   function toast(message) {
@@ -10911,6 +11011,7 @@ function initialize() {
     }
     const button = $("send");
     state.composerSending = true;
+    state.composerNotices.delete(targetIdentityKey);
     state.inFlightComposerText = message;
     state.inFlightComposerIdentity = composerSubmission?.draftIdentity?.key || null;
     button.disabled = true;
@@ -10926,6 +11027,7 @@ function initialize() {
         }
         await request(`/api/v1/panes/${encodeURIComponent(targetPaneId)}/image-messages`, {
           method: "POST",
+          timeoutMs: 30_000,
           body: JSON.stringify({ text: message, images, instance_id: targetInstanceId }),
         });
       } else {
@@ -10934,6 +11036,7 @@ function initialize() {
         }
         await request(`/api/v1/panes/${encodeURIComponent(targetPaneId)}/messages`, {
           method: "POST",
+          timeoutMs: 30_000,
           body: JSON.stringify({ text: message, submit: true, instance_id: targetInstanceId }),
         });
       }
@@ -10944,6 +11047,7 @@ function initialize() {
       return true;
     } catch (error) {
       restoreComposerSubmission(composerSubmission);
+      state.composerNotices.set(targetIdentityKey, error.message);
       toast(error.message);
     }
     finally {
@@ -11303,26 +11407,31 @@ function initialize() {
   /// place Conversation can show them.
   function renderChoiceCard(session, controllable) {
     const card = $("choice-card");
-    const view = pendingChoiceView(session);
+    const presentation = choicePresentation.read(session);
+    const view = presentation?.view;
     if (!view) {
       card.hidden = true;
       state.choiceDrawn = "";
       return;
     }
     const sending = state.choiceSending?.paneId === session.id;
-    const disabled = sending || !controllable;
+    const disabled = sending || !controllable || presentation.pending;
     const editing = state.choiceText?.paneId === session.id && state.choiceText.menu === view.id
       ? state.choiceText : null;
     card.hidden = false;
     $("choice-cancel").hidden = !view.cancellable;
     $("choice-cancel").disabled = disabled;
     const note = state.choiceNotes.get(session.id);
-    const noteText = note && (note.menu === view.id || note.carry) ? note.text : "";
+    const noteText = presentation.pending ? "Waiting for the question to finish updating…"
+      : note && (note.menu === view.id || note.carry) ? note.text : "";
     const status = $("choice-status");
     status.hidden = !noteText;
     status.textContent = noteText;
-    status.classList.toggle("warning", Boolean(noteText && note.warning));
-    const signature = JSON.stringify([session.id, view, disabled, editing?.option ?? null]);
+    status.classList.toggle("warning", Boolean(noteText && note?.warning));
+    // Availability changes must not replace the text field or the focused row.
+    card.querySelectorAll(".choice-option, .choice-text button").forEach((button) => { button.disabled = disabled; });
+    card.querySelectorAll(".choice-text input").forEach((input) => { input.disabled = sending || !controllable; });
+    const signature = JSON.stringify([composerDraftIdentity(session)?.key, view, editing?.option ?? null]);
     if (signature === state.choiceDrawn) return;
     state.choiceDrawn = signature;
     $("choice-prompt").textContent = view.prompt;
@@ -11351,7 +11460,11 @@ function initialize() {
         else void answerChoice(session.id, option.index);
       });
       nodes.push(button);
-      if (editing?.option === option.index) nodes.push(choiceTextEditor(session.id, view.id, option, disabled));
+      if (editing?.option === option.index) {
+        const editor = choiceTextEditor(session.id, view.id, option, sending || !controllable);
+        editor.querySelector("button").disabled = disabled;
+        nodes.push(editor);
+      }
     }
     options.replaceChildren(...nodes);
     if (focused) options.querySelector(`[data-choice-focus="${focused}"]`)?.focus();
@@ -11445,6 +11558,7 @@ function initialize() {
     try {
       await request(`/api/v1/panes/${encodeURIComponent(target.paneId)}/choice`, {
         method: "POST",
+        timeoutMs: 30_000,
         body: JSON.stringify(target.body),
       });
       noteChoice(paneId, view.id, option ? `${verb} “${text ?? option.label}”.` : "Closed the menu.", false, true);
@@ -12877,6 +12991,20 @@ function initialize() {
     invalidateLaunchDialog();
   });
 
+  function resumeLiveConnections() {
+    if (document.hidden) return;
+    requestRecovery.resume();
+    connectOverview();
+    connectPane(false);
+  }
+
+  // Safari can restore a frozen page without visibilitychange. Network
+  // changes can also leave EventSource waiting on a dead cellular connection.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) resumeLiveConnections();
+  });
+  window.addEventListener("online", resumeLiveConnections);
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       persistBoundComposerDraft(true);
@@ -12890,8 +13018,7 @@ function initialize() {
       stopRecoveryPolling();
       stopFleetUpdatePolling();
     } else {
-      connectOverview();
-      connectPane(false);
+      resumeLiveConnections();
       refreshConversationTimes();
       if (state.pulseOpen) {
         void loadPulseAccounts(true);
