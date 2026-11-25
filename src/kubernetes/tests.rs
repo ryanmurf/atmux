@@ -385,7 +385,13 @@ async fn federated_reads_use_owner_auth_and_preserve_pod_conflicts() {
     let server = tokio::spawn(async move {
         axum::serve(listener, owner_router).await.unwrap();
     });
-    fs::write(fixture.root.join("token"), "fixture-owner-token").unwrap();
+    let token_path = fixture.root.join("token");
+    fs::write(&token_path, "fixture-owner-token").unwrap();
+    // resolve_token now refuses a group/world-accessible credential file.
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let config = crate::config::Config {
         machines: vec![crate::config::MachineConfig {
             id: "peer".into(),

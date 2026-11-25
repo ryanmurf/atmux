@@ -7665,7 +7665,18 @@ impl ControlPlane {
         }
         match self.perform_restore(&resolved) {
             Ok(result) => outcome(result, None),
-            Err(error) => outcome(RestoreResult::Failed, Some(format!("{error:#}"))),
+            Err(error) => {
+                // The launch error can name local paths; log it owner-side and
+                // return a fixed reason in the browser/peer-facing `detail`.
+                eprintln!(
+                    "atmux recovery: restoring session {} failed: {error:#}",
+                    entry.name
+                );
+                outcome(
+                    RestoreResult::Failed,
+                    Some("restore failed; see the owner's log for details".to_owned()),
+                )
+            }
         }
     }
 
@@ -7673,6 +7684,17 @@ impl ControlPlane {
         &self,
         entry: &crate::recovery_snapshot::SnapshotEntry,
     ) -> std::result::Result<ResolvedRestore, String> {
+        // Snapshot fields are data: run the name and key through the same
+        // validators the dashboard launch path applies (control.rs
+        // `validate_session_name` / `tmux::valid_session_key`) before either
+        // reaches `tmux new-session -s` or the registry. The messages here stay
+        // fixed and path-free because they surface in the browser/peer-facing
+        // `detail`.
+        validate_session_name(&entry.name)
+            .map_err(|_| "snapshot session name is invalid".to_owned())?;
+        if !crate::tmux::valid_session_key(&entry.session_key) {
+            return Err("snapshot session key is invalid".to_owned());
+        }
         let agent = match entry.agent.as_str() {
             "claude" => AgentKind::Claude,
             "codex" => AgentKind::Codex,
@@ -7686,10 +7708,14 @@ impl ControlPlane {
             .config
             .resolve_launch_directory(&entry.directory)
             .ok_or_else(|| {
-                format!(
-                    "directory is no longer within a project root: {}",
+                // Log the path for the operator, but keep it out of `detail`,
+                // which is served to the browser and peers.
+                eprintln!(
+                    "atmux recovery: directory for session {} is no longer within a project root: {}",
+                    entry.name,
                     entry.directory.display()
-                )
+                );
+                "directory is no longer within a project root".to_owned()
             })?;
         let candidate = match &entry.native_session_id {
             Some(id) => {
@@ -11016,9 +11042,10 @@ mod tests {
             [
                 ("xhigh", true),
                 ("high", true),
-                ("max", false),
+                ("max", true),
                 ("low", true),
-                ("medium", true)
+                ("medium", true),
+                ("ultra", true),
             ]
         );
         assert!(models.fast_supported);

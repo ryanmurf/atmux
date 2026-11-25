@@ -8,6 +8,7 @@
 use std::{
     fs,
     io::{BufReader, Cursor},
+    os::unix::fs::MetadataExt,
     sync::Arc,
 };
 
@@ -96,6 +97,30 @@ fn read_certificates(
 }
 
 fn read_private_key(path: &std::path::Path) -> Result<rustls::pki_types::PrivateKeyDer<'static>> {
+    // The private key must stay secret, so refuse a symlink, a key owned by
+    // another user, or one any group/other can read or write. The matching
+    // certificate and CA are public and keep their own looser permissions.
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("failed to read atmux TLS private key {}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!(
+            "atmux TLS private key {} is a symlink; refusing to read it",
+            path.display()
+        );
+    }
+    let euid = rustix::process::geteuid().as_raw();
+    if metadata.uid() != euid {
+        bail!(
+            "atmux TLS private key {} is not owned by this user",
+            path.display()
+        );
+    }
+    if metadata.mode() & 0o077 != 0 {
+        bail!(
+            "atmux TLS private key {} is group- or world-accessible; run chmod 600 on it",
+            path.display()
+        );
+    }
     let file = fs::File::open(path)
         .with_context(|| format!("failed to read atmux TLS private key {}", path.display()))?;
     rustls_pemfile::private_key(&mut BufReader::new(file))

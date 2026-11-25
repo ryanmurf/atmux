@@ -689,14 +689,19 @@ fn encode_claude_project(path: &Path) -> String {
 }
 
 fn valid_session_id(value: &str) -> bool {
+    // A canonical UUID: hex everywhere except the four dash positions. The
+    // enumerate-and-check form (rather than "hex-or-dash anywhere") guarantees
+    // the first byte is a hexdigit, so the id can never begin with `-` and be
+    // read as a flag when appended after `--resume`/`resume` as a bare
+    // positional (reachable via a peer archive's native session id).
     value.len() == 36
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-        && value.as_bytes().get(8) == Some(&b'-')
-        && value.as_bytes().get(13) == Some(&b'-')
-        && value.as_bytes().get(18) == Some(&b'-')
-        && value.as_bytes().get(23) == Some(&b'-')
+        && value.as_bytes().iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn read_head(path: &Path, limit: u64) -> Option<Vec<u8>> {

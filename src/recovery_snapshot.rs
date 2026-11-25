@@ -14,12 +14,19 @@
 //! stay in `control`, next to the launch primitives they reuse.
 
 use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
+use rustix::{
+    fs::{Mode, OFlags},
+    process::geteuid,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::tmux::Session;
@@ -185,30 +192,114 @@ pub(crate) fn write_atomic(path: &Path, snapshot: &SessionSnapshot) -> Result<()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| anyhow::anyhow!("snapshot path has no file name"))?;
-    let temp = parent.join(format!(".{file_name}.tmp"));
-    fs::write(&temp, &body).with_context(|| format!("writing {}", temp.display()))?;
-    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("securing {}", temp.display()))?;
-    fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
+    // Create the temp file ourselves with O_EXCL|O_NOFOLLOW at mode 0600, rather
+    // than `fs::write` + chmod: the latter follows a symlink an attacker plants
+    // at the predictable temp path (writing through it, then chmod'ing the
+    // target 0600) and briefly exposes the file at the umask default before the
+    // chmod lands. O_EXCL refuses a file that is already there and O_NOFOLLOW
+    // refuses a symlink, so neither trick works; a fresh suffix per attempt
+    // avoids colliding with our own leftover temp.
+    let (temp, mut file) = loop {
+        let suffix = next_temp_suffix();
+        let temp = parent.join(format!(".{file_name}.{suffix:016x}.tmp"));
+        match rustix::fs::open(
+            &temp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            Ok(descriptor) => break (temp, File::from(descriptor)),
+            // A name collision with our own leftover temp: try the next suffix.
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => {
+                return Err(anyhow::Error::new(error))
+                    .with_context(|| format!("creating {}", temp.display()));
+            }
+        }
+    };
+    let write_result = file
+        .write_all(&body)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {}", temp.display()));
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) =
+        fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     Ok(())
+}
+
+/// A per-process-unique temp suffix. `O_EXCL` already makes a predictable name
+/// safe; this only keeps our own concurrent or leftover temps from colliding.
+fn next_temp_suffix() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let nanos = elapsed
+        .as_secs()
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(u64::from(elapsed.subsec_nanos()));
+    let pid = u64::from(std::process::id());
+    nanos ^ (pid << 32) ^ COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Reads and validates a snapshot. Refuses a symlink or a group/world-writable
 /// file, mirroring the ownership checks the Quick Resume script path makes,
 /// because restore acts on what it reads.
 pub(crate) fn load(path: &Path) -> Result<SessionSnapshot> {
-    let metadata =
+    let euid = geteuid().as_raw();
+    let path_metadata =
         fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
-    if metadata.file_type().is_symlink() {
+    if path_metadata.file_type().is_symlink() {
         bail!("{} is a symlink; refusing to read it", path.display());
     }
-    if metadata.permissions().mode() & 0o022 != 0 {
+    // Open without following symlinks and judge the file by the descriptor we
+    // actually hold, not by the path: `fs::symlink_metadata` then `fs::read` is
+    // a TOCTOU window an attacker can win by swapping a symlink in between. The
+    // fstat + dev/ino recheck closes it, mirroring the Quick Resume script path
+    // in `recovery.rs`.
+    let descriptor = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    let mut file = File::from(descriptor);
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    if !metadata.file_type().is_file() {
+        bail!(
+            "{} is not a regular file; refusing to read it",
+            path.display()
+        );
+    }
+    if metadata.uid() != euid {
+        bail!(
+            "{} is not owned by this user; refusing to read it",
+            path.display()
+        );
+    }
+    if metadata.mode() & 0o022 != 0 {
         bail!(
             "{} is group- or world-writable; refusing to read it",
             path.display()
         );
     }
-    let body = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    if path_metadata.dev() != metadata.dev() || path_metadata.ino() != metadata.ino() {
+        bail!(
+            "{} changed while it was being opened; refusing to read it",
+            path.display()
+        );
+    }
+    let mut body = Vec::new();
+    file.read_to_end(&mut body)
+        .with_context(|| format!("reading {}", path.display()))?;
     let snapshot: SessionSnapshot =
         serde_json::from_slice(&body).with_context(|| format!("parsing {}", path.display()))?;
     if snapshot.version != SNAPSHOT_SCHEMA_VERSION {

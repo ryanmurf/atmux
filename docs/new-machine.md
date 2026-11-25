@@ -23,7 +23,7 @@ Pick these values and use them everywhere below:
 | `ADDR` | IP the coordinator and Tron use to reach this machine (LAN IP, or public IP for a cloud host) | `192.168.0.140` |
 | `HOMEDIR` | the account's home directory | `/home/ryan` or `/Users/ryan` |
 
-Existing ids: `tron`, `max`, `midnight`, `clue`, and the coordinator `home`. TCP port `7345` on
+Existing ids: `tron`, `max`, `midnight`, `clue`, `r440`, and the coordinator `home`. TCP port `7345` on
 `ADDR` must be reachable from Tron (192.168.0.109). Open it in the host firewall or cloud security
 list for that source only.
 
@@ -160,6 +160,17 @@ id = "sol61-xhigh"
 label = "Sol 6.1 · xhigh"
 model = "gpt-6.1-sol"
 effort = "xhigh"
+# Codex 0.172.0 lists gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol,
+# gpt-6-astra, gpt-6-sol, gpt-6-luna and the gpt-5.6 line. Effort is one of
+# none, low, medium, high, xhigh, max or ultra (`codex debug models` shows
+# which levels each model takes).
+# The launch dialog shows these modes as separate Model, Effort and Fast
+# pickers, so list one mode per combination you want to offer.
+[[profiles.modes]]
+id = "sol62-high"
+label = "Sol 6.2 · high"
+model = "gpt-6.2-sol"
+effort = "high"
 
 # Claude profiles bind each config store explicitly.
 [[profiles]]
@@ -172,11 +183,17 @@ claude_relaunch_permissions = "launcher_provides"
 [profiles.env]
 CLAUDE_CONFIG_DIR = "HOMEDIR/.claude-max"
 [[profiles.modes]]
+id = "sonnet"
+model = "sonnet"
+[[profiles.modes]]
 id = "opus"
 model = "opus"
 [[profiles.modes]]
 id = "fable"
 model = "fable"
+[[profiles.modes]]
+id = "haiku"
+model = "haiku"
 
 [[profiles]]
 name = "hd"
@@ -188,11 +205,17 @@ claude_relaunch_permissions = "launcher_provides"
 [profiles.env]
 CLAUDE_CONFIG_DIR = "HOMEDIR/.claude-hd"
 [[profiles.modes]]
+id = "sonnet"
+model = "sonnet"
+[[profiles.modes]]
 id = "opus"
 model = "opus"
 [[profiles.modes]]
 id = "fable"
 model = "fable"
+[[profiles.modes]]
+id = "haiku"
+model = "haiku"
 
 [node]
 id = "ID"

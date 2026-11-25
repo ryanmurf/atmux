@@ -1440,6 +1440,72 @@ function defaultMemoryLimitLabel(memory) {
 /// Resolves a running pane back to owner-issued launch IDs. The browser never
 /// manufactures a profile or mode from model text: a duplicate either uses an
 /// exact configured choice or stops with a useful error.
+/// Splits a profile's launch modes into independent model, effort, and fast
+/// choices. Every mode is one (model, effort, service tier) combination, so a
+/// profile with many models and efforts reads better as separate pickers than
+/// as one long list. `want` names the combination to keep; whatever it leaves
+/// out, or the profile does not offer, falls back to the nearest mode of the
+/// same model. Returns null when two modes share a combination, because then
+/// the pickers could not tell them apart and the caller keeps the single list.
+function launchModeChoices(modes, want = {}) {
+  const list = (Array.isArray(modes) ? modes : []).filter((mode) => mode && typeof mode.id === "string");
+  if (!list.length) return null;
+  const effortOf = (mode) => (typeof mode.effort === "string" ? mode.effort : "");
+  const fastOf = (mode) => mode.service_tier === "fast";
+  const modelOf = (mode) => String(mode.model || mode.id);
+  const seen = new Set();
+  for (const mode of list) {
+    const key = JSON.stringify([modelOf(mode), effortOf(mode), mode.service_tier ?? ""]);
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  const current = list.find((mode) => mode.id === want.modeId) || null;
+  const wanted = {
+    model: want.model ?? (current ? modelOf(current) : modelOf(list[0])),
+    effort: want.effort ?? (current ? effortOf(current) : null),
+    fast: want.fast ?? (current ? fastOf(current) : false),
+  };
+  const models = [];
+  for (const mode of list) {
+    const id = modelOf(mode);
+    if (!models.some((model) => model.id === id)) {
+      const only = list.filter((candidate) => modelOf(candidate) === id);
+      models.push({ id, label: only.length === 1 ? (mode.label || id) : id });
+    }
+  }
+  const model = models.some((item) => item.id === wanted.model) ? wanted.model : models[0].id;
+  const ofModel = list.filter((mode) => modelOf(mode) === model);
+  const efforts = [];
+  for (const mode of ofModel) {
+    const id = effortOf(mode);
+    if (!efforts.some((effort) => effort.id === id)) efforts.push({ id, label: id || "Default" });
+  }
+  // A model switch keeps the effort when the new model offers it; otherwise it
+  // takes that model's first listed effort instead of failing the launch.
+  const wantedEffort = efforts.some((item) => item.id === wanted.effort) ? wanted.effort : efforts[0].id;
+  // Whichever picker the user just moved wins: ticking Fast may change the
+  // effort to one that comes fast, and picking an effort may drop Fast.
+  const byEffort = ofModel.filter((mode) => effortOf(mode) === wantedEffort);
+  const byFast = ofModel.filter((mode) => fastOf(mode) === wanted.fast);
+  const chosen = (want.changed === "fast"
+    ? byFast.find((mode) => effortOf(mode) === wantedEffort) || byFast[0]
+    : byEffort.find((mode) => fastOf(mode) === wanted.fast))
+    || byEffort[0];
+  const effort = effortOf(chosen);
+  return {
+    models,
+    model,
+    efforts,
+    effort,
+    showEffort: list.some((mode) => effortOf(mode) !== ""),
+    showFast: list.some(fastOf),
+    fast: fastOf(chosen),
+    // Fast is a real choice only when this model comes both ways.
+    fastLocked: !(ofModel.some(fastOf) && ofModel.some((mode) => !fastOf(mode))),
+    modeId: chosen.id,
+  };
+}
+
 function duplicateLaunchSelection(options, session, capabilities, sessions = []) {
   if (!session) throw new Error("Select an agent to duplicate");
   const machineId = sessionMachineId(session);
@@ -12166,7 +12232,7 @@ function initialize() {
     const selected = isLaunchCapableMachine(candidate) ? candidate : fallbackLaunchMachine();
     const available = isLaunchCapableMachine(selected);
     for (const id of [
-      "launch-directory", "launch-browse", "launch-harness", "launch-profile", "launch-mode", "launch-name",
+      "launch-directory", "launch-browse", "launch-harness", "launch-profile", "launch-mode", "launch-model", "launch-name",
     ]) $(id).disabled = !available;
     $("launch-directory").value = "";
     $("launch-directory").dataset.selectedDirectory = "";
@@ -12365,7 +12431,11 @@ function initialize() {
     renderLaunchProfiles(machine);
     $("launch-profile").value = selection.profileId;
     renderLaunchModes(machine);
-    if (selection.modeId) $("launch-mode").value = selection.modeId;
+    if (selection.modeId) {
+      $("launch-mode").value = selection.modeId;
+      const profile = (machine.profiles || []).find((item) => item.id === selection.profileId);
+      renderLaunchModePickers(Array.isArray(profile?.modes) ? profile.modes : [], { modeId: selection.modeId });
+    }
     selectLaunchMemory(selection.memoryMaxBytes);
     $("launch-session").value = "";
     $("launch-name").value = selection.name;
@@ -12471,10 +12541,42 @@ function initialize() {
     const chosen = modes.find((mode) => mode.id === previous) || modes[0];
     select.replaceChildren(...modes.map((mode) => option(mode.id, mode.label || mode.model || mode.id)));
     if (chosen) select.value = chosen.id;
+    renderLaunchModePickers(modes, { modeId: select.value });
+    void refreshLaunchSessions();
+  }
+
+  /// `launch-mode` always holds the mode that will launch. Model, effort, and
+  /// fast are a friendlier way to pick it; the single list stays visible only
+  /// for a profile whose modes those three cannot tell apart.
+  function renderLaunchModePickers(modes, want) {
+    const choices = launchModeChoices(modes, want);
     // Legacy profiles remain launchable, but only profiles with explicit
     // modes expose a model selector. A single mode stays visible as useful
     // confirmation of the account/model that will launch.
-    $("launch-mode-row").hidden = modes.length === 0;
+    $("launch-mode-row").hidden = modes.length === 0 || choices !== null;
+    $("launch-model-row").hidden = choices === null;
+    $("launch-effort-row").hidden = choices === null || !choices.showEffort;
+    $("launch-fast-row").hidden = choices === null || !choices.showFast;
+    if (!choices) return;
+    $("launch-mode").value = choices.modeId;
+    $("launch-model").replaceChildren(...choices.models.map((model) => option(model.id, model.label)));
+    $("launch-model").value = choices.model;
+    $("launch-effort").replaceChildren(...choices.efforts.map((effort) => option(effort.id, effort.label)));
+    $("launch-effort").value = choices.effort;
+    $("launch-effort").disabled = $("launch-mode").disabled || choices.efforts.length < 2;
+    $("launch-fast").checked = choices.fast;
+    $("launch-fast").disabled = $("launch-mode").disabled || choices.fastLocked;
+  }
+
+  function changeLaunchModePicker(event) {
+    const selected = currentLaunchMachine();
+    const profile = (selected.profiles || []).find((item) => item.id === $("launch-profile").value);
+    renderLaunchModePickers(Array.isArray(profile?.modes) ? profile.modes : [], {
+      model: $("launch-model").value,
+      effort: $("launch-effort").value,
+      fast: $("launch-fast").checked,
+      changed: event.currentTarget.id.replace("launch-", ""),
+    });
     void refreshLaunchSessions();
   }
 
@@ -12566,6 +12668,9 @@ function initialize() {
     renderLaunchModes();
     updateLaunchAvailability();
   });
+  for (const id of ["launch-model", "launch-effort", "launch-fast"]) {
+    $(id).addEventListener("change", changeLaunchModePicker);
+  }
   $("launch-memory").addEventListener("change", () => {
     $("launch-memory-custom-row").hidden = $("launch-memory").value !== "custom";
     updateLaunchAvailability();
@@ -13142,4 +13247,4 @@ function needsInputShortLabel(reason) {
   return NEEDS_INPUT_LABELS[reason] || "";
 }
 
-if (typeof module !== "undefined" && module.exports) Object.assign(module.exports, { agentEventQuery, reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel });
+if (typeof module !== "undefined" && module.exports) Object.assign(module.exports, { launchModeChoices, agentEventQuery, reconcileAgentEvents, needsInputReason, needsInputLabel, needsInputShortLabel });

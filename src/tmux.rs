@@ -190,26 +190,56 @@ const CLAUDE_MODELS: &[KnownModel] = &[
     },
 ];
 
-/// Codex's `/model` rows as of 0.153.4. The order here is only a fallback for
-/// a pane whose picker cannot be read; the walk itself matches the rendered
-/// row labels, so a vendor reordering never moves the selection to a
-/// neighbouring model.
+/// Codex's `/model` rows as of 0.172.0, followed by the rows older releases
+/// still draw. Labels are the names Codex prints in its picker and status
+/// footer, which is how a footer such as `GPT-6.1 Terra high` maps back to an
+/// id. The order here is only a fallback for a pane whose picker cannot be
+/// read; the walk itself matches the rendered row labels, so a vendor
+/// reordering never moves the selection to a neighbouring model.
 const CODEX_MODELS: &[KnownModel] = &[
     KnownModel {
+        id: "gpt-6.2-sol",
+        label: "GPT-6.2-Sol",
+    },
+    KnownModel {
+        id: "gpt-6.2-astra",
+        label: "GPT-6.2-Astra",
+    },
+    KnownModel {
+        id: "gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
+    },
+    KnownModel {
+        id: "gpt-6.1-sol",
+        label: "GPT-6.1-Sol",
+    },
+    KnownModel {
         id: "gpt-6-astra",
-        label: "GPT-6 Astra",
+        label: "GPT-6-Astra",
+    },
+    KnownModel {
+        id: "gpt-6-sol",
+        label: "GPT-6-Sol",
+    },
+    KnownModel {
+        id: "gpt-6-luna",
+        label: "GPT-6-Luna",
     },
     KnownModel {
         id: "gpt-5.6-sol",
-        label: "GPT-5.6 Sol",
+        label: "GPT-5.6-Sol",
     },
     KnownModel {
         id: "gpt-5.6-terra",
-        label: "GPT-5.6 Terra",
+        label: "GPT-5.6-Terra",
     },
     KnownModel {
         id: "gpt-5.6-luna",
-        label: "GPT-5.6 Luna",
+        label: "GPT-5.6-Luna",
+    },
+    KnownModel {
+        id: "gpt-daybreak-blue-latest",
+        label: "Daybreak Blue",
     },
     KnownModel {
         id: "gpt-5.5",
@@ -249,8 +279,8 @@ const CLAUDE_EFFORTS: &[KnownModel] = &[
     },
 ];
 
-/// Codex's reasoning rows that its `/model` picker selects directly. `max` sits
-/// behind the picker's "More reasoning…" page, so it stays launch-only.
+/// Codex's reasoning levels. The first four are rows of its `/model` picker;
+/// `max` and `ultra` sit one page further in, behind "More reasoning…".
 const CODEX_EFFORTS: &[KnownModel] = &[
     KnownModel {
         id: "low",
@@ -267,6 +297,14 @@ const CODEX_EFFORTS: &[KnownModel] = &[
     KnownModel {
         id: "xhigh",
         label: "Extra high",
+    },
+    KnownModel {
+        id: "max",
+        label: "Max",
+    },
+    KnownModel {
+        id: "ultra",
+        label: "Ultra",
     },
 ];
 
@@ -2124,19 +2162,12 @@ impl Tmux {
             })?;
             aim_model_menu(pane_id, heading, CODEX_MODELS, model, menu)?;
             Self::output(["send-keys", "-t", pane_id, "Enter"])?;
-            let effort_menu = wait_for_capture(pane_id, |content| {
-                reason_menu_selection(content, effort.as_deref())
-            })?;
-            if let ReasonMenu::Move { current, target } = effort_menu {
-                move_menu_selection(pane_id, current, target)?;
-            }
-            Ok(())
+            Self::commit_codex_reasoning(pane_id, effort.as_deref())
         })();
         if let Err(error) = aimed {
             Self::close_picker(pane_id);
             return Err(error);
         }
-        Self::output(["send-keys", "-t", pane_id, "Enter"])?;
         let confirmed = wait_for_capture(pane_id, |content| {
             codex_confirmation(content, model).then_some(())
         });
@@ -2159,13 +2190,10 @@ impl Tmux {
             content.contains("Select Model and Effort").then_some(())
         })?;
         Self::output(["send-keys", "-t", pane_id, "Enter"])?;
-        let effort_menu = wait_for_capture(pane_id, |content| {
-            reason_menu_selection(content, Some(effort))
-        })?;
-        if let ReasonMenu::Move { current, target } = effort_menu {
-            move_menu_selection(pane_id, current, target)?;
+        if let Err(error) = Self::commit_codex_reasoning(pane_id, Some(effort)) {
+            Self::close_picker(pane_id);
+            return Err(error);
         }
-        Self::output(["send-keys", "-t", pane_id, "Enter"])?;
         wait_for_capture(pane_id, |content| {
             (codex_effort(content).as_deref() == Some(effort)).then_some(())
         })
@@ -2175,6 +2203,43 @@ impl Tmux {
             ))
             .into()
         })
+    }
+
+    /// Settles Codex's reasoning page on `effort` and commits it.
+    ///
+    /// From 0.172.0 the page ends `enter default · s session`: Enter rewrites
+    /// the default in the user's `config.toml` for every future session, and
+    /// `s` changes only the running one. Older pages offer Enter alone.
+    /// `max` and `ultra` are one page further in, behind "More reasoning…".
+    fn commit_codex_reasoning(pane_id: &str, effort: Option<&str>) -> Result<()> {
+        let (menu, mut session_key) = wait_for_capture(pane_id, |content| {
+            reason_menu_selection(content, effort).map(|menu| (menu, offers_session_key(content)))
+        })?;
+        match menu {
+            ReasonMenu::KeepDefault => {}
+            ReasonMenu::Move { current, target } => {
+                move_menu_selection(pane_id, current, target)?;
+            }
+            ReasonMenu::Advanced { current, more } => {
+                move_menu_selection(pane_id, current, more)?;
+                Self::output(["send-keys", "-t", pane_id, "Enter"])?;
+                let wanted = effort.unwrap_or_default();
+                let (found, key) = wait_for_capture(pane_id, |content| {
+                    advanced_reason_selection(content, wanted)
+                        .map(|found| (found, offers_session_key(content)))
+                })?;
+                let AdvancedReason::Move { current, target } = found else {
+                    return Err(UnsupportedModelControl(format!(
+                        "this model does not offer {wanted} reasoning"
+                    ))
+                    .into());
+                };
+                move_menu_selection(pane_id, current, target)?;
+                session_key = key;
+            }
+        }
+        let key = if session_key { "s" } else { "Enter" };
+        Self::output(["send-keys", "-t", pane_id, key]).map(drop)
     }
 
     /// Claude's `/fast` accepts an explicit `on`/`off` argument, so the desired
@@ -2391,7 +2456,10 @@ fn valid_mode_id(value: &str) -> bool {
 }
 
 fn valid_codex_effort(effort: &str) -> bool {
-    matches!(effort, "none" | "low" | "medium" | "high" | "xhigh" | "max")
+    matches!(
+        effort,
+        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+    )
 }
 
 pub(crate) fn valid_claude_effort(effort: &str) -> bool {
@@ -2553,10 +2621,17 @@ fn claude_resume_command(
 }
 
 fn valid_claude_resume_session_id(value: &str) -> bool {
+    // Canonical UUID layout: hex everywhere but the four dash positions. This
+    // rejects an id beginning with `-`, which would otherwise be appended as a
+    // bare positional after `--resume` and parsed as a flag by the agent CLI.
     value.len() == 36
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        && value.as_bytes().iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn valid_effort_id(effort: &str) -> bool {
@@ -2657,24 +2732,63 @@ fn switched_model(agent: AgentKind, content: &str) -> Option<String> {
 
 fn displayed_model(agent: AgentKind, content: &str) -> Option<String> {
     match agent {
-        AgentKind::Claude => content.lines().find_map(|line| {
-            (line.contains(" with ") || line.contains("model:"))
-                .then(|| canonical_claude_model(line))
-                .flatten()
-        }),
+        AgentKind::Claude => content
+            .lines()
+            .find_map(|line| {
+                (line.contains(" with ") || line.contains("model:"))
+                    .then(|| canonical_claude_model(line))
+                    .flatten()
+            })
+            .or_else(|| claude_banner_model(content)),
         AgentKind::Codex => content.lines().rev().find_map(|line| {
             let trimmed = line.trim_start_matches([' ', '│', '›', '╰', '╭']);
-            let candidate = if let Some((_, tail)) = trimmed.split_once("model:") {
-                tail.split_whitespace().next()
-            } else if trimmed.starts_with("gpt-") {
-                trimmed.split_whitespace().next()
-            } else {
-                None
-            }?;
-            valid_model_id(candidate).then(|| candidate.to_owned())
+            if let Some((_, tail)) = trimmed.split_once("model:") {
+                let candidate = tail.split_whitespace().next()?;
+                return valid_model_id(candidate).then(|| candidate.to_owned());
+            }
+            codex_status_model(trimmed)
         }),
         AgentKind::Other => None,
     }
+}
+
+/// Claude 2.1.331 drops the `with <effort> effort` words from its banner when
+/// the effort is the default, leaving `Fable 5.2 · Claude Team` on the line
+/// under the version. That line is the model whichever way it is phrased.
+fn claude_banner_model(content: &str) -> Option<String> {
+    let mut lines = content.lines();
+    lines.find(|line| line.contains("Claude Code v"))?;
+    canonical_claude_model(lines.next()?)
+}
+
+/// The model a Codex status footer names. Older releases print the id itself
+/// (`gpt-5.6-sol xhigh · ~/dir`); 0.172.0 prints the picker's display name
+/// (`GPT-6.1 Terra high · ~/dir`), which can contain a space, so the known
+/// labels are tried first and the longest one wins.
+fn codex_status_model(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let named = CODEX_MODELS
+        .iter()
+        .filter(|model| {
+            let label = model.label.to_ascii_lowercase();
+            lower
+                .strip_prefix(label.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        })
+        .max_by_key(|model| model.label.len())
+        .map(|model| model.id.to_owned());
+    named.or_else(|| {
+        let candidate = lower.split_whitespace().next()?;
+        (candidate.starts_with("gpt-") && valid_model_id(candidate)).then(|| candidate.to_owned())
+    })
+}
+
+/// Whether a lowercased pane line names a Codex model, by id or display name.
+fn names_codex_model(lower: &str) -> bool {
+    lower.contains("gpt-")
+        || CODEX_MODELS
+            .iter()
+            .any(|model| lower.contains(&model.label.to_ascii_lowercase()))
 }
 
 fn canonical_claude_model(line: &str) -> Option<String> {
@@ -2691,10 +2805,10 @@ fn canonical_claude_model(line: &str) -> Option<String> {
 fn codex_effort(content: &str) -> Option<String> {
     content.lines().rev().find_map(|line| {
         let lower = line.to_ascii_lowercase();
-        if !lower.contains("gpt-") {
+        if !names_codex_model(&lower) {
             return None;
         }
-        ["xhigh", "high", "medium", "low", "max"]
+        ["xhigh", "high", "medium", "low", "max", "ultra"]
             .into_iter()
             .find(|effort| lower.split_whitespace().any(|word| word == *effort))
             .map(str::to_owned)
@@ -2706,9 +2820,7 @@ fn codex_effort(content: &str) -> Option<String> {
 fn codex_fast(content: &str) -> Option<bool> {
     content.lines().rev().find_map(|line| {
         let lower = line.to_ascii_lowercase();
-        lower
-            .contains("gpt-")
-            .then(|| lower.split_whitespace().any(|word| word == "fast"))
+        names_codex_model(&lower).then(|| lower.split_whitespace().any(|word| word == "fast"))
     })
 }
 
@@ -2752,7 +2864,7 @@ fn displayed_fast(agent: AgentKind, content: &str) -> Option<bool> {
 fn displayed_effort(agent: AgentKind, content: &str) -> Option<String> {
     let values: &[&str] = match agent {
         AgentKind::Claude => &["ultracode", "xhigh", "high", "medium", "low", "max"],
-        AgentKind::Codex => &["xhigh", "high", "medium", "low", "max"],
+        AgentKind::Codex => &["xhigh", "high", "medium", "low", "max", "ultra"],
         AgentKind::Other => return None,
     };
     content.lines().rev().find_map(|line| {
@@ -2815,6 +2927,10 @@ struct PickerPage {
     selected: usize,
     /// Rows the picker reports it is not drawing, from its `+N models` footer.
     hidden: usize,
+    /// A bare `↑` line: rows are scrolled out of sight above the window.
+    more_above: bool,
+    /// A bare `↓` line: rows are scrolled out of sight below the window.
+    more_below: bool,
 }
 
 /// How the pane's model picker is being walked. Reading the drawn rows is the
@@ -2846,6 +2962,21 @@ fn picker_row(line: &str) -> Option<(usize, bool, &str)> {
     (!label.is_empty()).then_some((number, marked, label))
 }
 
+/// A picker row drawn without a number: `›     Daybreak Blue    Latest…`. Only
+/// a name followed by the description column counts, so a footer or a
+/// `▸ More models` expander under the list is never read as a row.
+fn unnumbered_picker_row(line: &str) -> Option<(bool, &str)> {
+    let trimmed = line
+        .trim_start_matches([' ', '│', '┃', '|', '\t'])
+        .trim_start();
+    let marked = trimmed.starts_with(['❯', '›']);
+    let rest = trimmed.trim_start_matches(['❯', '›']).trim_start();
+    let (label, description) = rest.split_once("  ")?;
+    (rest.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && !description.trim().is_empty())
+    .then_some((marked, label.trim()))
+}
+
 /// Reads a picker's rows straight from the pane. Only the last contiguous run
 /// of consecutively numbered rows counts, so scrollback that happens to contain
 /// numbered lines cannot be mistaken for the menu. The run may start at any
@@ -2857,8 +2988,16 @@ fn picker_page(content: &str, heading: &str) -> Option<PickerPage> {
     }
     let mut rows: Vec<(usize, String)> = Vec::new();
     let mut selected = None;
+    let mut after_row = false;
     for line in content.lines() {
-        let Some((number, marked, label)) = picker_row(line) else {
+        // Codex numbers only its first nine rows, so a tenth row is recognised
+        // by sitting directly under a numbered one and takes the next number.
+        let row = picker_row(line).or_else(|| {
+            let next = rows.last().filter(|_| after_row)?.0 + 1;
+            unnumbered_picker_row(line).map(|(marked, label)| (next, marked, label))
+        });
+        after_row = row.is_some();
+        let Some((number, marked, label)) = row else {
             continue;
         };
         if rows.last().is_some_and(|(last, _)| number != last + 1) {
@@ -2871,8 +3010,14 @@ fn picker_page(content: &str, heading: &str) -> Option<PickerPage> {
         rows.push((number, label.to_owned()));
     }
     let selected = selected?;
+    let drawn = content
+        .rsplit_once(heading)
+        .map_or(content, |(_, tail)| tail);
+    let scrolls = |arrow: &str| drawn.lines().any(|line| line.trim() == arrow);
     (rows.len() > 1).then(|| PickerPage {
         hidden: picker_hidden_rows(content),
+        more_above: scrolls("↑"),
+        more_below: scrolls("↓"),
         rows,
         selected,
     })
@@ -2969,7 +3114,13 @@ fn aim_rendered_picker(
         }
         // Every row has been read and none named the model, so scrolling
         // further would only cycle the list again.
-        if target.is_none() && scanned.len() >= total {
+        // A bare scroll arrow gives no count, so the list is still open while
+        // the row just past the drawn window has not been read.
+        let first = page.rows.first().map_or(1, |(number, _)| *number);
+        let last = page.rows.last().map_or(first, |(number, _)| *number);
+        let unread = (page.more_below && !scanned.contains(&(last + 1)))
+            || (page.more_above && first > 1 && !scanned.contains(&(first - 1)));
+        if target.is_none() && scanned.len() >= total && !unread {
             return Err(
                 UnsupportedModelControl(format!("{model} is not offered by this picker")).into(),
             );
@@ -3012,7 +3163,54 @@ fn aim_model_menu(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReasonMenu {
     KeepDefault,
-    Move { current: usize, target: usize },
+    Move {
+        current: usize,
+        target: usize,
+    },
+    /// The level sits behind the "More reasoning…" row at index `more`.
+    Advanced {
+        current: usize,
+        more: usize,
+    },
+}
+
+/// Whether the drawn picker footer offers `s` as its session-only commit.
+/// The separator is part of the match: "for this session only" also contains
+/// the bare words.
+fn offers_session_key(content: &str) -> bool {
+    content.lines().any(|line| line.contains("· s session"))
+}
+
+/// Where the wanted level sits on Codex's "Advanced Reasoning" page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdvancedReason {
+    Move {
+        current: usize,
+        target: usize,
+    },
+    /// The page does not list the level for this model.
+    Absent,
+}
+
+/// Reads Codex's "Advanced Reasoning" page: `None` until it is drawn with a
+/// highlighted row.
+fn advanced_reason_selection(content: &str, wanted: &str) -> Option<AdvancedReason> {
+    let (_, page) = content.rsplit_once("Advanced Reasoning")?;
+    let rows: Vec<(bool, &str)> = page
+        .lines()
+        .filter_map(picker_row)
+        .map(|(_, marked, label)| (marked, label))
+        .collect();
+    let current = rows.iter().position(|(marked, _)| *marked)?;
+    let target = rows
+        .iter()
+        .position(|(_, label)| label.eq_ignore_ascii_case(wanted));
+    Some(
+        target.map_or(AdvancedReason::Absent, |target| AdvancedReason::Move {
+            current,
+            target,
+        }),
+    )
 }
 
 fn reason_menu_selection(content: &str, desired: Option<&str>) -> Option<ReasonMenu> {
@@ -3040,13 +3238,18 @@ fn reason_menu_selection(content: &str, desired: Option<&str>) -> Option<ReasonM
         Some("medium") => 1,
         Some("high") => 2,
         Some("xhigh") => 3,
-        Some("max") => 4,
+        Some("max" | "ultra") => 4,
         _ => return Some(ReasonMenu::KeepDefault),
     };
-    Some(if present.contains(&target) {
-        ReasonMenu::Move { current, target }
-    } else {
+    Some(if !present.contains(&target) {
         ReasonMenu::KeepDefault
+    } else if target == 4 {
+        ReasonMenu::Advanced {
+            current,
+            more: target,
+        }
+    } else {
+        ReasonMenu::Move { current, target }
     })
 }
 
@@ -5925,9 +6128,9 @@ mod tests {
     fn model_protocol_is_versioned_and_model_ids_are_data_only() {
         assert_eq!(known_models(AgentKind::Claude, "2.1.224").len(), 5);
         assert_eq!(known_models(AgentKind::Claude, "2.1.261").len(), 5);
-        assert_eq!(known_models(AgentKind::Codex, "0.146.1").len(), 7);
-        assert_eq!(known_models(AgentKind::Codex, "0.147.0").len(), 7);
-        assert_eq!(known_models(AgentKind::Codex, "0.151.0").len(), 7);
+        assert_eq!(known_models(AgentKind::Codex, "0.146.1").len(), 14);
+        assert_eq!(known_models(AgentKind::Codex, "0.147.0").len(), 14);
+        assert_eq!(known_models(AgentKind::Codex, "0.151.0").len(), 14);
         assert!(known_models(AgentKind::Claude, "2.1.223").is_empty());
         assert!(known_models(AgentKind::Claude, "2.1").is_empty());
         assert!(known_models(AgentKind::Claude, "2.2.0").is_empty());
@@ -5956,14 +6159,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["low", "medium", "high", "xhigh", "max"]
         );
-        // Codex reaches `max` only through its "More reasoning…" page, so the
-        // switchable rows stop at xhigh.
+        // Codex reaches `max` and `ultra` through its "More reasoning…" page.
         assert_eq!(
             known_efforts(AgentKind::Codex, "0.153.4")
                 .iter()
                 .map(|effort| effort.id)
                 .collect::<Vec<_>>(),
-            ["low", "medium", "high", "xhigh"]
+            ["low", "medium", "high", "xhigh", "max", "ultra"]
         );
         assert!(known_efforts(AgentKind::Claude, "2.1.223").is_empty());
         assert!(known_efforts(AgentKind::Other, "0.153.4").is_empty());
@@ -6182,18 +6384,16 @@ mod tests {
             None
         );
 
-        let codex = concat!(
-            "Select Model and Effort\n",
-            "  1. gpt-6-astra\n",
-            "› 2. gpt-5.6-sol (current)\n",
-            "  3. gpt-5.6-terra\n",
-            "  4. gpt-5.6-luna\n",
-            "  5. gpt-5.5\n",
-            "  6. gpt-5.4-mini\n",
-            "  7. gpt-5.3-codex-spark\n",
-        );
+        // The table fallback only applies to a picker drawing the compiled-in
+        // rows in the compiled-in order.
+        let mut codex = String::from("Select Model and Effort\n");
+        for (index, model) in CODEX_MODELS.iter().enumerate() {
+            use std::fmt::Write as _;
+            let mark = if index == 1 { "›" } else { " " };
+            writeln!(codex, "{mark} {}. {}", index + 1, model.id).unwrap();
+        }
         assert_eq!(
-            menu_selection(codex, "Select Model and Effort", CODEX_MODELS),
+            menu_selection(&codex, "Select Model and Effort", CODEX_MODELS),
             Some(1)
         );
     }
@@ -6513,6 +6713,197 @@ mod tests {
                 current: 1,
                 target: 3,
             })
+        );
+    }
+
+    /// Verbatim frames captured from codex 0.172.0: the first window of its
+    /// eleven-row `/model` list, and the last one, where rows past nine are
+    /// drawn without numbers.
+    const CODEX_172_PICKER_TOP: &str = concat!(
+        "  Select Model and Effort\n",
+        "\n",
+        "  1. GPT-6.2-Sol            Fast, go-to model for coding and everyday work.\n",
+        "  2. GPT-6.2-Astra          Our most capable model for complex coding and professional work.\n",
+        "  3. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.\n",
+        "› 4. GPT-6.1-Sol (current)  Previous generation model for coding and everyday work.\n",
+        "  5. GPT-6-Astra            Previous generation model for complex coding and professional work.\n",
+        "  6. GPT-6-Sol              Legacy model for coding and everyday work.\n",
+        "  7. GPT-6-Luna             Fast and affordable model for easier tasks.\n",
+        "  8. GPT-5.6-Sol            Legacy model for coding and everyday work.\n",
+        "↓\n",
+        "  enter select · esc back\n",
+    );
+
+    const CODEX_172_PICKER_END: &str = concat!(
+        "  Select Model and Effort\n",
+        "↑\n",
+        "  4. GPT-6.1-Sol (current)  Previous generation model for coding and everyday work.\n",
+        "  5. GPT-6-Astra            Previous generation model for complex coding and professional work.\n",
+        "  6. GPT-6-Sol              Legacy model for coding and everyday work.\n",
+        "  7. GPT-6-Luna             Fast and affordable model for easier tasks.\n",
+        "  8. GPT-5.6-Sol            Legacy model for coding and everyday work.\n",
+        "  9. GPT-5.6-Terra          Legacy balanced model for agentic coding.\n",
+        "      GPT-5.6-Luna          Legacy fast model for simpler tasks.\n",
+        "›     Daybreak Blue         Latest frontier agentic coding model for broad defensive cybersecurity work.\n",
+        "  enter select · esc back\n",
+    );
+
+    #[test]
+    fn codex_172_picker_rows_scroll_markers_and_unnumbered_rows_are_read() {
+        let heading = "Select Model and Effort";
+        let top = rendered(model_menu(CODEX_172_PICKER_TOP, heading, CODEX_MODELS).unwrap());
+        assert_eq!(top.selected, 4);
+        assert_eq!(top.rows.len(), 8);
+        assert!(top.more_below && !top.more_above);
+        for (model, row) in [
+            ("gpt-6.2-sol", 1),
+            ("gpt-6.2-astra", 2),
+            ("gpt-6.1-terra", 3),
+            ("gpt-6.1-sol", 4),
+            ("gpt-6-astra", 5),
+            ("gpt-6-sol", 6),
+            ("gpt-6-luna", 7),
+            ("gpt-5.6-sol", 8),
+        ] {
+            assert_eq!(
+                picker_target_row(&top, CODEX_MODELS, model),
+                Some(row),
+                "codex row for {model}"
+            );
+        }
+        // Not drawn yet, so the walk has to scroll rather than refuse it.
+        assert_eq!(picker_target_row(&top, CODEX_MODELS, "gpt-5.6-luna"), None);
+
+        let end = rendered(model_menu(CODEX_172_PICKER_END, heading, CODEX_MODELS).unwrap());
+        assert_eq!(end.rows.len(), 8);
+        assert_eq!(end.selected, 11);
+        assert!(end.more_above && !end.more_below);
+        assert_eq!(
+            picker_target_row(&end, CODEX_MODELS, "gpt-5.6-luna"),
+            Some(10)
+        );
+        assert_eq!(
+            picker_target_row(&end, CODEX_MODELS, "gpt-daybreak-blue-latest"),
+            Some(11)
+        );
+
+        // Claude's expander and footer under its list are never rows.
+        let claude = concat!(
+            "  Select model\n",
+            "    4.  Sonnet 5.5             Most efficient for simpler tasks\n",
+            "  ❯ 5.  Haiku 5.5              Fastest for quick answers\n",
+            "    ▸   More models\n",
+            "  ◐ Medium effort (default) ←/→ to adjust\n",
+            "  s to use this session only · Enter to save · Esc to cancel\n",
+        );
+        let page = rendered(model_menu(claude, "Select model", CLAUDE_MODELS).unwrap());
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.selected, 5);
+        assert_eq!(picker_target_row(&page, CLAUDE_MODELS, "haiku"), Some(5));
+    }
+
+    #[test]
+    fn codex_172_status_footer_and_reasoning_pages_are_read() {
+        let footer = "› Ask Codex to do anything\n\n  GPT-6.1 Terra ultra · ~/IdeaProjects/atmux\n";
+        assert_eq!(
+            displayed_model(AgentKind::Codex, footer).as_deref(),
+            Some("gpt-6.1-terra")
+        );
+        assert_eq!(codex_effort(footer).as_deref(), Some("ultra"));
+        assert_eq!(codex_fast(footer), Some(false));
+        for (line, model) in [
+            ("  GPT-6.1-Sol high · ~/x", "gpt-6.1-sol"),
+            ("  GPT-6-Sol high fast · ~/x", "gpt-6-sol"),
+            ("  Daybreak Blue low · ~/x", "gpt-daybreak-blue-latest"),
+            ("  gpt-5.6-sol xhigh · ~/x", "gpt-5.6-sol"),
+        ] {
+            assert_eq!(
+                displayed_model(AgentKind::Codex, line).as_deref(),
+                Some(model),
+                "{line}"
+            );
+        }
+        assert_eq!(codex_fast("  GPT-6-Sol high fast · ~/x"), Some(true));
+        assert_eq!(
+            codex_effort("  Daybreak Blue low · ~/x").as_deref(),
+            Some("low")
+        );
+        assert!(codex_confirmation(
+            "• Model changed to gpt-6.1-terra ultra for this session only",
+            "gpt-6.1-terra"
+        ));
+
+        let reasoning = concat!(
+            "  Select Reasoning Level for GPT-6.1 Terra\n",
+            "› 1. Low (default)    Fast responses with lighter reasoning\n",
+            "  2. Medium           Balances speed and reasoning depth for everyday tasks\n",
+            "  3. High             Greater reasoning depth for complex problems\n",
+            "  4. Extra high       Extra high reasoning depth for complex problems\n",
+            "  5. More reasoning…  Max and Ultra consume usage limits faster\n",
+            "  enter default · s session · esc back\n",
+        );
+        // Enter on this page rewrites the user's default; `s` must be used.
+        assert!(offers_session_key(reasoning));
+        assert!(!offers_session_key(
+            "• Model changed to gpt-6.1-terra low for this session only\n  Press enter to confirm\n"
+        ));
+        assert_eq!(
+            reason_menu_selection(reasoning, Some("high")),
+            Some(ReasonMenu::Move {
+                current: 0,
+                target: 2,
+            })
+        );
+        for effort in ["max", "ultra"] {
+            assert_eq!(
+                reason_menu_selection(reasoning, Some(effort)),
+                Some(ReasonMenu::Advanced {
+                    current: 0,
+                    more: 4,
+                })
+            );
+        }
+
+        let advanced = concat!(
+            "  Advanced Reasoning\n",
+            "  ⚠ Consumes usage limits faster\n",
+            "› 1. Max    For difficult problems when quality matters more than speed · higher usage\n",
+            "  2. Ultra  For demanding work using multiple agents · highest usage\n",
+            "  enter default · s session · esc back\n",
+        );
+        assert_eq!(advanced_reason_selection(reasoning, "ultra"), None);
+        assert_eq!(
+            advanced_reason_selection(advanced, "ultra"),
+            Some(AdvancedReason::Move {
+                current: 0,
+                target: 1,
+            })
+        );
+        assert_eq!(
+            advanced_reason_selection(advanced, "max"),
+            Some(AdvancedReason::Move {
+                current: 0,
+                target: 0,
+            })
+        );
+        // A model without the level is refused rather than given a neighbour.
+        let max_only = advanced.replace(
+            "  2. Ultra  For demanding work using multiple agents · highest usage\n",
+            "",
+        );
+        assert_eq!(
+            advanced_reason_selection(&max_only, "ultra"),
+            Some(AdvancedReason::Absent)
+        );
+        assert!(offers_session_key(advanced));
+    }
+
+    #[test]
+    fn claude_banner_names_the_model_without_effort_words() {
+        let banner = " ▐▛███▛█   Claude Code v2.1.331\n▝▜██████▀  Fable 5.2 · Claude Team\n ▝▝   ▝▝   ~/IdeaProjects/atmux\n";
+        assert_eq!(
+            displayed_model(AgentKind::Claude, banner).as_deref(),
+            Some("fable")
         );
     }
 

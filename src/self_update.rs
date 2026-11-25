@@ -16,7 +16,7 @@ use std::{
     fs::{self, File, OpenOptions},
     future::Future,
     io::{Read as _, Write as _},
-    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     pin::Pin,
@@ -1303,7 +1303,10 @@ impl SelfUpdater {
             }
         }
         if lock(&self.shared).candidate.is_none() {
-            self.check(false).await?;
+            // Count this against the manual rate limit: an authenticated caller
+            // must not be able to drive unlimited GitHub checks (starving the
+            // periodic checker) by repeatedly applying with no candidate staged.
+            self.check(true).await?;
         }
         let candidate = {
             // The discovery above released the lock, so claim `busy` in the
@@ -1371,13 +1374,21 @@ impl SelfUpdater {
 
     fn finish(&self, outcome: Result<()>) {
         let mut shared = lock(&self.shared);
-        shared.busy = false;
         match outcome {
             Ok(()) => {
                 shared.phase = Phase::Restarting;
                 shared.progress = None;
+                // A successful install has already scheduled the exec (after
+                // RESTART_DELAY). Stay busy through that window so a second
+                // apply/rollback cannot swap the executable out from under the
+                // pending exec and desync state.json. A one-shot CLI has no
+                // restart plan, so it clears busy as before.
+                if self.restart_plan().is_none() {
+                    shared.busy = false;
+                }
             }
             Err(error) => {
+                shared.busy = false;
                 shared.phase = Phase::Failed;
                 shared.progress = None;
                 shared.last_error = Some(format!("{error:#}"));
@@ -1410,7 +1421,34 @@ impl SelfUpdater {
                 "{} is not writable, so this atmux cannot replace itself",
                 directory.display()
             ))
-        })
+        })?;
+        // The staged executable has a predictable name in this directory and is
+        // renamed over the running binary. If a different user can write here,
+        // they can swap the staged file (or the exe set aside and back) between
+        // the hash check and the rename and turn an update into arbitrary code
+        // execution. Refuse a symlinked directory, one owned by another user, or
+        // a world-writable one without the sticky bit. Group-writable is left
+        // alone deliberately: under the common user-private-group scheme the
+        // group is the user's own, so it grants no other uid access, and
+        // rejecting it would break a default-umask (0002) deployment.
+        let metadata = fs::symlink_metadata(directory).map_err(|error| {
+            UpdateError::conflict(format!(
+                "{} could not be inspected ({error}), so replacing this atmux is unsafe",
+                directory.display()
+            ))
+        })?;
+        let euid = rustix::process::geteuid().as_raw();
+        let world_writable = metadata.mode() & 0o002 != 0 && metadata.mode() & 0o1000 == 0;
+        if metadata.file_type().is_symlink()
+            || (metadata.uid() != euid && metadata.uid() != 0)
+            || world_writable
+        {
+            return Err(UpdateError::conflict(format!(
+                "{} is a symlink, is owned by another user, or is world-writable, so replacing this atmux there is unsafe",
+                directory.display()
+            )));
+        }
+        Ok(())
     }
 
     /// Fetches the release index, then the signed checksum document.

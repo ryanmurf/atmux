@@ -5,6 +5,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
+  launchModeChoices,
   MAX_MESSAGE_BYTES,
   MAX_IMAGE_ATTACHMENTS,
   MAX_IMAGE_BYTES,
@@ -3473,4 +3474,51 @@ test("conversation message cards carry a delegated, always-visible copy button",
   assert.doesNotMatch(source, /message-copy[^\n]*addEventListener/);
   assert.match(css, /\.message-card \.message-copy \{[^}]*user-select: none;/);
   assert.doesNotMatch(css, /\.message-copy \{[^}]*(opacity: 0|display: none|visibility: hidden)/);
+});
+
+test("launch modes split into independent model, effort, and fast pickers", () => {
+  const modes = [
+    { id: "astra-low", label: "Astra low", model: "gpt-6.2-astra", effort: "low", service_tier: null },
+    { id: "astra-ultra", label: "Astra ultra", model: "gpt-6.2-astra", effort: "ultra", service_tier: null },
+    { id: "sol-high", label: "Sol high", model: "gpt-5.6-sol", effort: "high", service_tier: null },
+    { id: "sol-high-fast", label: "Sol high fast", model: "gpt-5.6-sol", effort: "high", service_tier: "fast" },
+    { id: "sol-xhigh", label: "Sol xhigh", model: "gpt-5.6-sol", effort: "xhigh", service_tier: null },
+    { id: "luna", label: "Luna", model: "gpt-6-luna", effort: null, service_tier: null },
+  ];
+  const first = launchModeChoices(modes);
+  assert.equal(first.modeId, "astra-low");
+  assert.deepEqual(first.models, [
+    { id: "gpt-6.2-astra", label: "gpt-6.2-astra" },
+    { id: "gpt-5.6-sol", label: "gpt-5.6-sol" },
+    { id: "gpt-6-luna", label: "Luna" },
+  ]);
+  assert.deepEqual(first.efforts.map((effort) => effort.id), ["low", "ultra"]);
+  assert.equal(first.showEffort, true);
+  assert.equal(first.showFast, true);
+  assert.equal(first.fastLocked, true);
+
+  // The observed mode of a running session restores all three pickers.
+  const fast = launchModeChoices(modes, { modeId: "sol-high-fast" });
+  assert.deepEqual([fast.model, fast.effort, fast.fast, fast.fastLocked], ["gpt-5.6-sol", "high", true, false]);
+  assert.equal(launchModeChoices(modes, { model: "gpt-5.6-sol", effort: "high", fast: false }).modeId, "sol-high");
+
+  // An effort the new model lacks falls back to that model's first effort.
+  const switched = launchModeChoices(modes, { model: "gpt-5.6-sol", effort: "ultra", fast: true, changed: "model" });
+  assert.deepEqual([switched.modeId, switched.effort, switched.fast], ["sol-high-fast", "high", true]);
+  // The picker the user moved wins: an effort with no fast variant drops
+  // Fast, and ticking Fast moves to an effort that comes fast.
+  const xhigh = launchModeChoices(modes, { model: "gpt-5.6-sol", effort: "xhigh", fast: true, changed: "effort" });
+  assert.deepEqual([xhigh.modeId, xhigh.fast, xhigh.fastLocked], ["sol-xhigh", false, false]);
+  const ticked = launchModeChoices(modes, { model: "gpt-5.6-sol", effort: "xhigh", fast: true, changed: "fast" });
+  assert.deepEqual([ticked.modeId, ticked.effort, ticked.fast], ["sol-high-fast", "high", true]);
+  const luna = launchModeChoices(modes, { model: "gpt-6-luna", effort: "high", fast: false });
+  assert.deepEqual([luna.modeId, luna.effort, luna.efforts], ["luna", "", [{ id: "", label: "Default" }]]);
+
+  // Claude profiles list one mode per model: no effort or fast picker.
+  const claude = launchModeChoices([{ id: "opus", label: "Opus", model: "opus" }, { id: "fable", label: "Fable", model: "fable" }]);
+  assert.deepEqual([claude.showEffort, claude.showFast, claude.modeId], [false, false, "opus"]);
+
+  // Modes the three pickers cannot tell apart keep the single list.
+  assert.equal(launchModeChoices([...modes, { ...modes[0], id: "astra-low-2" }]), null);
+  assert.equal(launchModeChoices([]), null);
 });

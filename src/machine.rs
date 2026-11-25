@@ -8,6 +8,7 @@
 use std::{
     fmt, fs,
     net::IpAddr,
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -372,6 +373,24 @@ fn resolve_token_with(
             Ok(Some(Secret::new(value)))
         }
         (None, Some(path)) => {
+            // The token is a credential, so refuse to read it from a symlink, a
+            // file owned by another user, or one any group/other can read or
+            // write. Silently trusting a world-readable token file lets a local
+            // user plant or harvest the fleet credential.
+            let metadata = fs::symlink_metadata(path)
+                .with_context(|| format!("machine {machine} token file could not be read"))?;
+            if metadata.file_type().is_symlink() {
+                bail!("machine {machine} token file is a symlink; refusing to read it");
+            }
+            let euid = rustix::process::geteuid().as_raw();
+            if metadata.uid() != euid {
+                bail!("machine {machine} token file is not owned by this user");
+            }
+            if metadata.mode() & 0o077 != 0 {
+                bail!(
+                    "machine {machine} token file is group- or world-accessible; run chmod 600 on it"
+                );
+            }
             let value = fs::read_to_string(path)
                 .with_context(|| format!("machine {machine} token file could not be read"))?;
             let value = value.trim();
@@ -526,12 +545,21 @@ mod tests {
 
     #[test]
     fn tokens_resolve_from_env_or_file_and_reject_ambiguity() {
+        use std::os::unix::fs::PermissionsExt as _;
         let directory = std::env::temp_dir().join(format!("atmux-token-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("node.token");
         fs::write(&path, "  file-token\n").unwrap();
+        // The token is a credential, so it must be owner-only. A rewrite of an
+        // existing file keeps its mode, so set 0600 once here.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let resolved = resolve_token("gpu-box", None, Some(path.as_path())).unwrap();
         assert_eq!(resolved.unwrap().expose(), "file-token");
+
+        // A token any other user can read or write is refused outright.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(resolve_token("gpu-box", None, Some(path.as_path())).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
         let environment =
             |name: &str| (name == "ATMUX_TEST_TOKEN").then(|| " env-token ".to_owned());

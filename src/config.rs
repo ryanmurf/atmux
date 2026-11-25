@@ -1043,7 +1043,7 @@ impl Config {
                         );
                     } else if !matches!(
                         effort.as_str(),
-                        "none" | "low" | "medium" | "high" | "xhigh" | "max"
+                        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
                     ) {
                         bail!(
                             "profile {} mode {} has unsupported Codex effort {:?}",

@@ -777,10 +777,14 @@ fn machine_config(address: SocketAddr, token_file: Option<&std::path::Path>) -> 
 }
 
 fn token_file(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
     let directory = std::env::temp_dir().join(format!("atmux-fed-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join(name);
     std::fs::write(&path, "  node-token\n").unwrap();
+    // The token is a credential; resolve_token now refuses a group/world-
+    // accessible file, so match how a real node stores it.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     path
 }
 
