@@ -8,7 +8,6 @@
 use std::{
     fmt, fs,
     net::IpAddr,
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -373,23 +372,11 @@ fn resolve_token_with(
             Ok(Some(Secret::new(value)))
         }
         (None, Some(path)) => {
-            // The token is a credential, so refuse to read it from a symlink, a
-            // file owned by another user, or one any group/other can read or
-            // write. Silently trusting a world-readable token file lets a local
-            // user plant or harvest the fleet credential.
-            let metadata = fs::symlink_metadata(path)
-                .with_context(|| format!("machine {machine} token file could not be read"))?;
-            if metadata.file_type().is_symlink() {
-                bail!("machine {machine} token file is a symlink; refusing to read it");
-            }
-            let euid = rustix::process::geteuid().as_raw();
-            if metadata.uid() != euid {
-                bail!("machine {machine} token file is not owned by this user");
-            }
-            if metadata.mode() & 0o077 != 0 {
-                bail!(
-                    "machine {machine} token file is group- or world-accessible; run chmod 600 on it"
-                );
+            // The token is a credential: silently trusting a world-readable or
+            // user-planted token file lets a local user plant or harvest the
+            // fleet credential. `credential_file` says which layouts qualify.
+            if let Err(refusal) = crate::credential_file::check(path) {
+                bail!("machine {machine} token file {}", refusal.reason());
             }
             let value = fs::read_to_string(path)
                 .with_context(|| format!("machine {machine} token file could not be read"))?;

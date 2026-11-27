@@ -10,6 +10,7 @@ pub mod code_nav;
 pub mod config;
 pub mod control;
 pub mod conversation;
+mod credential_file;
 pub mod discovery;
 pub mod events;
 pub mod host_restart;
