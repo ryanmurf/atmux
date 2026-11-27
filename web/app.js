@@ -5479,8 +5479,12 @@ function initialize() {
     state.paneFollowing = true;
     state.paneReadingScrollTop = 0;
     state.paneExpectedScrollTop = null;
-    state.paneModels = null;
     const selected = state.sessions.get(state.selected);
+    // A stream resync or the page returning to view reconnects the same agent.
+    // Its model controls stay as they are until the fresh read below replaces
+    // them: clearing them here emptied the pickers for a moment on every
+    // resync, which closed an open dropdown before a choice could be made.
+    if (resetProject || !paneOutputMatchesSession(state.transcriptBinding, selected)) state.paneModels = null;
     // Reconnecting the same pane output (the page returning to view, or a
     // stream resync) keeps the conversation and summary on screen; the next
     // poll sends the known hash and redraws only when something changed.
@@ -8271,12 +8275,14 @@ function initialize() {
       syncPickerSelect($(modelId), models, view.current, view.disabled, "No switchable models");
       syncPickerSelect($(effortId), efforts, view.effort, view.effortDisabled, "No switchable effort levels");
       const fast = $(fastId);
-      fast.checked = view.fast === true;
-      fast.disabled = view.fastDisabled;
+      if (fast.checked !== (view.fast === true)) fast.checked = view.fast === true;
+      if (fast.disabled !== view.fastDisabled) fast.disabled = view.fastDisabled;
       fast.closest("label").hidden = !view.fastSupported;
       const status = $(statusId);
-      status.textContent = view.status;
-      status.title = view.status;
+      if (status.textContent !== view.status) {
+        status.textContent = view.status;
+        status.title = view.status;
+      }
     }
   }
 
@@ -8290,8 +8296,11 @@ function initialize() {
         : [option("", empty, true)]));
       select.dataset.models = signature;
     }
-    if (selected && options.some((choice) => choice.id === selected)) select.value = selected;
-    select.disabled = disabled;
+    // Writing a select's value or disabled state redraws an open dropdown and
+    // moves its highlight, and this runs on every pane update. Only touch them
+    // when they really change.
+    if (selected && select.value !== selected && options.some((choice) => choice.id === selected)) select.value = selected;
+    if (select.disabled !== disabled) select.disabled = disabled;
   }
 
   function renderAgentRestartAction(session, controllable) {
